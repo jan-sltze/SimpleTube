@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  Linking,
   Platform,
   RefreshControl,
   SafeAreaView,
@@ -33,6 +34,7 @@ interface VideoItem {
 }
 
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2];
+const EMBED_ORIGIN = 'https://simpletube.app';
 
 export default function App() {
   const [videos, setVideos] = useState<VideoItem[]>([]);
@@ -188,6 +190,7 @@ export default function App() {
       <html>
         <head>
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+          <meta name="referrer" content="strict-origin-when-cross-origin">
           <style>
             * { margin: 0; padding: 0; box-sizing: border-box; }
             html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
@@ -213,13 +216,17 @@ export default function App() {
             function onYouTubeIframeAPIReady() {
               player = new YT.Player('player', {
                 videoId: '${activeVideo.videoId}',
+                host: 'https://www.youtube.com',
                 playerVars: {
                   playsinline: 1,
                   autoplay: 1,
                   start: ${Math.floor(initialStartSec)},
                   rel: 0,
                   modestbranding: 1,
-                  fs: 1
+                  fs: 1,
+                  enablejsapi: 1,
+                  origin: '${EMBED_ORIGIN}',
+                  widget_referrer: '${EMBED_ORIGIN}'
                 },
                 events: {
                   onStateChange: function(event) {
@@ -264,7 +271,8 @@ export default function App() {
           <View style={styles.webViewWrapper}>
             <WebView
               ref={webViewRef}
-              source={{ html: playerHtml, baseUrl: 'https://www.youtube.com' }}
+              source={{ html: playerHtml, baseUrl: EMBED_ORIGIN }}
+              originWhitelist={['*']}
               style={styles.webView}
               javaScriptEnabled
               domStorageEnabled
@@ -288,6 +296,14 @@ export default function App() {
             </TouchableOpacity>
             <TouchableOpacity style={styles.controlBtn} onPress={restartVideo}>
               <Text style={styles.controlText}>Von vorne</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.controlBtn}
+              onPress={() =>
+                Linking.openURL(`https://www.youtube.com/watch?v=${activeVideo.videoId}`)
+              }
+            >
+              <Text style={styles.controlText}>YouTube ↗</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.controlBtn, styles.closeBtn]}
@@ -537,65 +553,4 @@ const styles = StyleSheet.create({
     right: 10,
     paddingHorizontal: 9,
     paddingVertical: 4,
-    borderRadius: 6,
-  },
-  badgeWatched: {
-    backgroundColor: 'rgba(22, 101, 52, 0.92)',
-  },
-  badgeResume: {
-    backgroundColor: 'rgba(15, 15, 15, 0.9)',
-    borderWidth: 1,
-    borderColor: '#ff4444',
-  },
-  badgeText: {
-    color: '#fff',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  progressTrack: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 4,
-    backgroundColor: 'rgba(255,255,255,0.25)',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: '#ff0000',
-  },
-  cardFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingTop: 10,
-  },
-  cardTextCol: {
-    flex: 1,
-    paddingRight: 10,
-  },
-  videoTitle: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '600',
-    lineHeight: 20,
-  },
-  videoMeta: {
-    color: '#999',
-    fontSize: 12,
-    marginTop: 4,
-  },
-  watchToggleBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: '#222',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  watchToggleText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-});
+    borderRadius:
