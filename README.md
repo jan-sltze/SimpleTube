@@ -22,3 +22,39 @@ SimpleTube/
 ├── .github/workflows/update.yml    # Optionaler Workflow für automatische EAS Updates
 ├── app.json                        # Expo-Konfiguration
 └── package.json                    # Abhängigkeiten
+```
+
+## Installation & Start
+
+### 1. Repository klonen & Abhängigkeiten installieren
+
+```bash
+git clone [https://github.com/jan-sltze/SimpleTube.git](https://github.com/jan-sltze/SimpleTube.git)
+cd SimpleTube
+npm install --legacy-peer-deps
+```
+
+### 2. Lokal mit Expo Go starten
+
+```bash
+npx expo start
+```
+
+Anschließend den QR-Code mit der **Expo Go**-App (iOS oder Android) scannen.
+
+### 3. Eigene App / Android-APK über EAS Build erstellen (optional)
+
+1. Kostenlosen Account auf [expo.dev](https://expo.dev) anlegen und `eas-cli` installieren:
+   ```bash
+   npm install -g eas-cli
+   eas login
+   eas init
+   ```
+2. Für eine installierbare Android-APK in `app.json` unter `"android"` einen Paketnamen ergänzen (z. B. `"package": "com.deinname.simpletube"`) und bauen:
+   ```bash
+   eas build -p android --profile preview
+   ```
+
+## Lizenz
+
+Dieses Projekt steht unter der **MIT-Lizenz** – freie Nutzung, Anpassung und Weitergabe sind ausdrücklich erlaubt.
