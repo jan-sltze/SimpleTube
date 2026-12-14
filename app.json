@@ -1,11 +1,19 @@
 {
   "expo": {
-    "name": "simpletube",
+    "name": "SimpleTube",
     "slug": "simpletube",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "newArchEnabled": true,
+    "runtimeVersion": "1.0.0",
+    "updates": {
+      "url": "https://u.expo.dev/DEINE-PROJECT-ID"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "DEINE-PROJECT-ID"
+      }
+    },
     "ios": {
       "supportsTablet": true
     },
