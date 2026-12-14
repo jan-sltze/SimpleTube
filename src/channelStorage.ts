@@ -81,39 +81,39 @@ function extractChannelIdFromHtml(html: string): string | null {
 export async function resolveChannelFromInput(rawInput: string): Promise<Channel> {
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    throw new Error('Bitte einen YouTube-Link, ein @Handle oder eine Kanal-ID eingeben.');
+    throw new Error('Please enter a YouTube link, @handle, or channel ID.');
   }
 
   let channelId: string | null = null;
 
-  // 1. Direkte UC-ID oder /channel/UC...-Link
+  // 1. Direct UC ID or /channel/UC... link
   const directMatch = trimmed.match(/(?:^|\/channel\/)(UC[a-zA-Z0-9_-]{22})(?:[/?#&]|$)/);
   if (directMatch?.[1]) {
     channelId = directMatch[1];
   } else {
-    // 2. @Handle-, /c/-, /user/- oder Video-Link über YouTube-HTML auflösen
+    // 2. Resolve @handle, /c/, /user/, or video URL from YouTube HTML
     const targetUrl = normalizeYouTubeUrl(trimmed);
     let parsedUrl: URL;
     try {
       parsedUrl = new URL(targetUrl);
     } catch {
-      throw new Error('Ungültiger Link. Beispiel: https://www.youtube.com/@Kurzgesagt');
+      throw new Error('Invalid link. Example: https://www.youtube.com/@Kurzgesagt');
     }
 
     const host = parsedUrl.hostname.replace(/^www\./, '').toLowerCase();
     if (host !== 'youtube.com' && host !== 'm.youtube.com' && host !== 'youtu.be') {
-      throw new Error('Bitte einen gültigen YouTube-Link eingeben.');
+      throw new Error('Please enter a valid YouTube link.');
     }
 
     const response = await fetch(targetUrl, {
       headers: {
         Cookie: 'CONSENT=PENDING+987; SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmRlIAEaBgiA_LyaBg',
-        'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
       },
     });
 
     if (!response.ok) {
-      throw new Error('YouTube-Seite konnte nicht geladen werden.');
+      throw new Error('Could not load YouTube page.');
     }
 
     const html = await response.text();
@@ -122,13 +122,13 @@ export async function resolveChannelFromInput(rawInput: string): Promise<Channel
 
   if (!channelId) {
     throw new Error(
-      'Kanal-ID konnte nicht gefunden werden. Versuche den direkten Kanallink (youtube.com/@Name).'
+      'Could not find channel ID. Try the direct channel link (youtube.com/@Name).'
     );
   }
 
   const name = await fetchChannelTitleFromRss(channelId);
   if (!name) {
-    throw new Error('Für diese Kanal-ID wurde kein gültiger YouTube-Feed gefunden.');
+    throw new Error('No valid YouTube feed found for this channel ID.');
   }
 
   return { name, channelId };
