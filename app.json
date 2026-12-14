@@ -7,11 +7,11 @@
     "userInterfaceStyle": "dark",
     "runtimeVersion": "1.0.0",
     "updates": {
-      "url": "https://u.expo.dev/DEINE-PROJECT-ID"
+      "url": "https://u.expo.dev/5f6b1cb0-3a22-40cc-afe4-2522253ae164"
     },
     "extra": {
       "eas": {
-        "projectId": "DEINE-PROJECT-ID"
+        "projectId": "5f6b1cb0-3a22-40cc-afe4-2522253ae164"
       }
     },
     "ios": {
