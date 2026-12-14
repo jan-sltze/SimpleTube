@@ -63,7 +63,7 @@ export default function App() {
   const [addingChannel, setAddingChannel] = useState(false);
   const [channelError, setChannelError] = useState<string | null>(null);
 
-  // Search modal (find channels & their videos + search subscribed videos)
+  // Optional search modal
   const [searchModalVisible, setSearchModalVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchTab, setSearchTab] = useState<'CHANNELS' | 'VIDEOS'>('CHANNELS');
@@ -409,8 +409,9 @@ export default function App() {
           <Text style={styles.headerTitle}>SimpleTube</Text>
           <View style={styles.headerActions}>
             <TouchableOpacity
-              style={styles.searchHeaderBtn}
+              style={styles.searchIconBtn}
               activeOpacity={0.75}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               onPress={() => {
                 setChannelListExpanded(false);
                 setSearchError(null);
@@ -418,7 +419,7 @@ export default function App() {
                 setSearchModalVisible(true);
               }}
             >
-              <Text style={styles.manageHeaderBtnText}>🔍 Search</Text>
+              <Text style={styles.searchIconText}>🔍</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.manageHeaderBtn}
@@ -658,9 +659,9 @@ export default function App() {
               <TouchableOpacity
                 style={styles.emptyBtn}
                 activeOpacity={0.8}
-                onPress={() => setSearchModalVisible(true)}
+                onPress={onRefresh}
               >
-                <Text style={styles.emptyBtnText}>Search Channels</Text>
+                <Text style={styles.emptyBtnText}>Reload Feed</Text>
               </TouchableOpacity>
             </View>
           ) : (
@@ -751,7 +752,7 @@ export default function App() {
         </>
       )}
 
-      {/* Modal 1: Search Channels & Videos */}
+      {/* Optional Search Modal */}
       <Modal
         visible={searchModalVisible}
         animationType="slide"
@@ -1049,7 +1050,7 @@ export default function App() {
         </SafeAreaView>
       </Modal>
 
-      {/* Modal 2: Manage Subscribed Channels */}
+      {/* Manage Subscribed Channels Modal */}
       <Modal
         visible={manageModalVisible}
         animationType="slide"
@@ -1173,13 +1174,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  searchHeaderBtn: {
+  searchIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: '#1e1e1e',
     borderWidth: 1,
     borderColor: '#333',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchIconText: {
+    fontSize: 14,
   },
   manageHeaderBtn: {
     backgroundColor: '#1e1e1e',
