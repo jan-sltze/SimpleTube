@@ -27,4 +27,4 @@ jobs:
       - name: Publish EAS Update
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: eas update --branch main --message "${{ github.event.head_commit.message }}" --non-interactive
+        run: eas update --channel main --message "${{ github.event.head_commit.message }}" --non-interactive
