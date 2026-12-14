@@ -1,191 +1,419 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  StyleSheet,
-  Text,
-  View,
+  ActivityIndicator,
   FlatList,
   Image,
-  TouchableOpacity,
-  Modal,
+  Platform,
+  RefreshControl,
   SafeAreaView,
   ScrollView,
-  RefreshControl,
   StatusBar,
-  Platform,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from 'react-native';
-import { WebView, WebViewNavigation } from 'react-native-webview';
-import { ALLOWED_CHANNELS } from './src/channels';
-import { fetchWhitelistVideos, VideoItem } from './src/youtubeFeed';
+import { WebView, WebViewMessageEvent } from 'react-native-webview';
+import { XMLParser } from 'fast-xml-parser';
+import { ALLOWED_CHANNELS, toLongFormPlaylistId } from './src/channels';
+import {
+  formatTimestamp,
+  loadWatchHistory,
+  saveWatchProgress,
+  toggleWatchedState,
+  WatchHistoryMap,
+} from './src/watchHistory';
+
+interface VideoItem {
+  videoId: string;
+  title: string;
+  channelName: string;
+  published: string;
+  thumbnail: string;
+}
+
+const PLAYBACK_RATES = [1, 1.25, 1.5, 2];
 
 export default function App() {
   const [videos, setVideos] = useState<VideoItem[]>([]);
-  const [selectedChannel, setSelectedChannel] = useState<string | null>(null);
-  const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null);
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [selectedChannel, setSelectedChannel] = useState<string>('ALL');
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryMap>({});
 
-  const loadVideos = useCallback(async () => {
-    setRefreshing(true);
-    const data = await fetchWhitelistVideos();
-    setVideos(data);
-    setRefreshing(false);
-  }, []);
+  const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null);
+  const [initialStartSec, setInitialStartSec] = useState<number>(0);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+
+  const webViewRef = useRef<WebView | null>(null);
+  const lastSavedRef = useRef<number>(0);
+
+  const validChannels = useMemo(
+    () =>
+      ALLOWED_CHANNELS.filter(
+        (c) => c.channelId.startsWith('UC') && !c.channelId.includes('HIER_')
+      ),
+    []
+  );
+
+  const fetchVideos = useCallback(async () => {
+    const parser = new XMLParser({
+      ignoreAttributes: false,
+      isArray: (name) => name === 'entry',
+    });
+
+    try {
+      const results = await Promise.all(
+        validChannels.map(async (channel) => {
+          const playlistId = toLongFormPlaylistId(channel.channelId);
+          const url = `https://www.youtube.com/feeds/videos.xml?playlist_id=${playlistId}`;
+          const res = await fetch(url);
+          if (!res.ok) return [];
+          const xml = await res.text();
+          const parsed = parser.parse(xml);
+          const entries = parsed?.feed?.entry ?? [];
+
+          return entries.map((entry: any): VideoItem => {
+            const videoId = String(entry['yt:videoId'] ?? '');
+            return {
+              videoId,
+              title: String(entry.title ?? 'Ohne Titel'),
+              channelName: channel.name,
+              published: String(entry.published ?? ''),
+              thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+            };
+          });
+        })
+      );
+
+      const merged = results
+        .flat()
+        .filter((v) => v.videoId.length > 0)
+        .sort(
+          (a, b) =>
+            new Date(b.published).getTime() - new Date(a.published).getTime()
+        );
+
+      setVideos(merged);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [validChannels]);
 
   useEffect(() => {
-    loadVideos();
-  }, [loadVideos]);
+    loadWatchHistory().then(setWatchHistory);
+    fetchVideos();
+  }, [fetchVideos]);
 
-  const filteredVideos = selectedChannel
-    ? videos.filter((v) => v.channelId === selectedChannel)
-    : videos;
-
-  const handleNavigationRequest = (request: WebViewNavigation) => {
-    const { url } = request;
-    if (
-      url.startsWith('https://www.youtube-nocookie.com/embed/') ||
-      url.includes('googlevideo.com') ||
-      url === 'about:blank'
-    ) {
-      return true;
-    }
-    return false;
+  const onRefresh = () => {
+    setRefreshing(true);
+    loadWatchHistory().then(setWatchHistory);
+    fetchVideos();
   };
 
-  const formatDate = (isoString: string) => {
-    if (!isoString) return '';
-    return new Date(isoString).toLocaleDateString('de-DE', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    });
+  const openVideo = (video: VideoItem) => {
+    const entry = watchHistory[video.videoId];
+    const startAt = entry && !entry.watched && entry.position >= 10 ? entry.position : 0;
+    setInitialStartSec(startAt);
+    setPlaybackRate(1);
+    lastSavedRef.current = 0;
+    setActiveVideo(video);
+  };
+
+  const handlePlayerMessage = async (event: WebViewMessageEvent) => {
+    if (!activeVideo) return;
+    try {
+      const data = JSON.parse(event.nativeEvent.data);
+      if (data.type === 'progress') {
+        const pos = Number(data.currentTime) || 0;
+        const dur = Number(data.duration) || 0;
+        if (dur > 0 && Math.abs(pos - lastSavedRef.current) >= 2) {
+          lastSavedRef.current = pos;
+          const updated = await saveWatchProgress(activeVideo.videoId, pos, dur);
+          setWatchHistory(updated);
+        }
+      }
+    } catch {
+      // Ignore malformed messages
+    }
+  };
+
+  const seekBy = (deltaSeconds: number) => {
+    webViewRef.current?.injectJavaScript(`
+      if (window.player && typeof window.player.getCurrentTime === 'function') {
+        var next = Math.max(0, window.player.getCurrentTime() + (${deltaSeconds}));
+        window.player.seekTo(next, true);
+      }
+      true;
+    `);
+  };
+
+  const restartVideo = async () => {
+    if (!activeVideo) return;
+    webViewRef.current?.injectJavaScript(`
+      if (window.player && typeof window.player.seekTo === 'function') {
+        window.player.seekTo(0, true);
+        window.player.playVideo();
+      }
+      true;
+    `);
+    lastSavedRef.current = 0;
+    const dur = watchHistory[activeVideo.videoId]?.duration ?? 0;
+    const updated = await saveWatchProgress(activeVideo.videoId, 0, dur);
+    setWatchHistory(updated);
+  };
+
+  const cyclePlaybackRate = () => {
+    const nextIdx = (PLAYBACK_RATES.indexOf(playbackRate) + 1) % PLAYBACK_RATES.length;
+    const nextRate = PLAYBACK_RATES[nextIdx];
+    setPlaybackRate(nextRate);
+    webViewRef.current?.injectJavaScript(`
+      if (window.player && typeof window.player.setPlaybackRate === 'function') {
+        window.player.setPlaybackRate(${nextRate});
+      }
+      true;
+    `);
+  };
+
+  const handleToggleWatched = async (videoId: string) => {
+    const updated = await toggleWatchedState(videoId);
+    setWatchHistory(updated);
+  };
+
+  const playerHtml = useMemo(() => {
+    if (!activeVideo) return '';
+    return `
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+          <style>
+            * { margin: 0; padding: 0; box-sizing: border-box; }
+            html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
+            #player { width: 100%; height: 100%; }
+          </style>
+        </head>
+        <body>
+          <div id="player"></div>
+          <script src="https://www.youtube.com/iframe_api"></script>
+          <script>
+            var player;
+            var timer = null;
+
+            function sendProgress() {
+              if (!player || typeof player.getCurrentTime !== 'function') return;
+              window.ReactNativeWebView.postMessage(JSON.stringify({
+                type: 'progress',
+                currentTime: player.getCurrentTime(),
+                duration: player.getDuration()
+              }));
+            }
+
+            function onYouTubeIframeAPIReady() {
+              player = new YT.Player('player', {
+                videoId: '${activeVideo.videoId}',
+                playerVars: {
+                  playsinline: 1,
+                  autoplay: 1,
+                  start: ${Math.floor(initialStartSec)},
+                  rel: 0,
+                  modestbranding: 1,
+                  fs: 1
+                },
+                events: {
+                  onStateChange: function(event) {
+                    if (event.data === YT.PlayerState.PLAYING) {
+                      if (!timer) timer = setInterval(sendProgress, 2000);
+                    } else {
+                      sendProgress();
+                      if (timer) { clearInterval(timer); timer = null; }
+                    }
+                  }
+                }
+              });
+              window.player = player;
+            }
+          </script>
+        </body>
+      </html>
+    `;
+  }, [activeVideo, initialStartSec]);
+
+  const filteredVideos = useMemo(() => {
+    if (selectedChannel === 'ALL') return videos;
+    return videos.filter((v) => v.channelName === selectedChannel);
+  }, [videos, selectedChannel]);
+
+  const formatDate = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
   };
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" />
+      <StatusBar barStyle="light-content" backgroundColor="#0f0f0f" />
 
       <View style={styles.header}>
-        <Text style={styles.logo}>simpletube</Text>
+        <Text style={styles.headerTitle}>SimpleTube</Text>
       </View>
 
-      <View style={styles.filterWrapper}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterRow}
-        >
-          <TouchableOpacity
-            style={[
-              styles.chip,
-              selectedChannel === null && styles.chipActive,
-            ]}
-            onPress={() => setSelectedChannel(null)}
-          >
-            <Text
-              style={[
-                styles.chipText,
-                selectedChannel === null && styles.chipTextActive,
-              ]}
-            >
-              Alle
-            </Text>
-          </TouchableOpacity>
-
-          {ALLOWED_CHANNELS.map((ch) => {
-            const isActive = selectedChannel === ch.channelId;
-            return (
-              <TouchableOpacity
-                key={ch.channelId}
-                style={[styles.chip, isActive && styles.chipActive]}
-                onPress={() => setSelectedChannel(ch.channelId)}
-              >
-                <Text
-                  style={[
-                    styles.chipText,
-                    isActive && styles.chipTextActive,
-                  ]}
-                >
-                  {ch.name}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-      </View>
-
-      <FlatList
-        data={filteredVideos}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.listContent}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={loadVideos}
-            tintColor="#ffffff"
-          />
-        }
-        renderItem={({ item }) => (
-          <TouchableOpacity
-            style={styles.card}
-            activeOpacity={0.85}
-            onPress={() => setActiveVideo(item)}
-          >
-            <Image
-              source={{ uri: item.thumbnailUrl }}
-              style={styles.thumbnail}
+      {activeVideo && (
+        <View style={styles.playerSection}>
+          <View style={styles.webViewWrapper}>
+            <WebView
+              ref={webViewRef}
+              source={{ html: playerHtml, baseUrl: 'https://www.youtube.com' }}
+              style={styles.webView}
+              javaScriptEnabled
+              domStorageEnabled
+              allowsInlineMediaPlayback
+              allowsFullscreenVideo
+              allowsPictureInPictureMediaPlayback
+              mediaPlaybackRequiresUserAction={false}
+              onMessage={handlePlayerMessage}
             />
-            <View style={styles.meta}>
-              <Text style={styles.title} numberOfLines={2}>
-                {item.title}
-              </Text>
-              <Text style={styles.subtitle}>
-                {item.channelName} · {formatDate(item.publishedAt)}
-              </Text>
-            </View>
-          </TouchableOpacity>
-        )}
-      />
+          </View>
 
-      <Modal
-        visible={activeVideo !== null}
-        animationType="slide"
-        onRequestClose={() => setActiveVideo(null)}
-      >
-        <SafeAreaView style={styles.playerContainer}>
-          <View style={styles.playerHeader}>
-            <TouchableOpacity onPress={() => setActiveVideo(null)}>
-              <Text style={styles.closeButton}>← Zurück zum Feed</Text>
+          <View style={styles.controlsBar}>
+            <TouchableOpacity style={styles.controlBtn} onPress={() => seekBy(-15)}>
+              <Text style={styles.controlText}>-15s</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.controlBtn} onPress={() => seekBy(15)}>
+              <Text style={styles.controlText}>+15s</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.controlBtn} onPress={cyclePlaybackRate}>
+              <Text style={styles.controlText}>{playbackRate}x</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.controlBtn} onPress={restartVideo}>
+              <Text style={styles.controlText}>Von vorne</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.controlBtn, styles.closeBtn]}
+              onPress={() => setActiveVideo(null)}
+            >
+              <Text style={styles.controlText}>Schließen</Text>
             </TouchableOpacity>
           </View>
 
-          {activeVideo && (
-            <>
-              <View style={styles.webviewWrapper}>
-                <WebView
-                  source={{
-                    uri: `https://www.youtube-nocookie.com/embed/${activeVideo.id}?rel=0&playsinline=1&autoplay=1`,
-                    headers: {
-                      Referer: 'https://www.youtube-nocookie.com',
-                    },
-                  }}
-                  style={styles.webview}
-                  allowsInlineMediaPlayback
-                  allowsFullscreenVideo
-                  mediaPlaybackRequiresUserAction={false}
-                  onShouldStartLoadWithRequest={handleNavigationRequest}
-                />
-              </View>
+          <View style={styles.activeMeta}>
+            <Text style={styles.activeTitle} numberOfLines={2}>
+              {activeVideo.title}
+            </Text>
+            <Text style={styles.activeSub}>
+              {activeVideo.channelName}
+              {watchHistory[activeVideo.videoId]?.position > 0
+                ? ` · Stand: ${formatTimestamp(watchHistory[activeVideo.videoId].position)}`
+                : ''}
+            </Text>
+          </View>
+        </View>
+      )}
 
-              <View style={styles.playerMeta}>
-                <Text style={styles.playerTitle}>{activeVideo.title}</Text>
-                <Text style={styles.playerChannel}>
-                  {activeVideo.channelName} ·{' '}
-                  {formatDate(activeVideo.publishedAt)}
-                </Text>
-              </View>
-            </>
-          )}
-        </SafeAreaView>
-      </Modal>
+      <View style={styles.filterBar}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <TouchableOpacity
+            style={[styles.chip, selectedChannel === 'ALL' && styles.chipActive]}
+            onPress={() => setSelectedChannel('ALL')}
+          >
+            <Text style={[styles.chipText, selectedChannel === 'ALL' && styles.chipTextActive]}>
+              Alle
+            </Text>
+          </TouchableOpacity>
+          {validChannels.map((ch) => (
+            <TouchableOpacity
+              key={ch.channelId}
+              style={[styles.chip, selectedChannel === ch.name && styles.chipActive]}
+              onPress={() => setSelectedChannel(ch.name)}
+            >
+              <Text
+                style={[styles.chipText, selectedChannel === ch.name && styles.chipTextActive]}
+              >
+                {ch.name}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      </View>
+
+      {loading ? (
+        <View style={styles.center}>
+          <ActivityIndicator size="large" color="#ffffff" />
+        </View>
+      ) : (
+        <FlatList
+          data={filteredVideos}
+          keyExtractor={(item) => item.videoId}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />
+          }
+          renderItem={({ item }) => {
+            const entry = watchHistory[item.videoId];
+            const progressPct =
+              entry && entry.duration > 0
+                ? Math.min(100, Math.round((entry.position / entry.duration) * 100))
+                : 0;
+            const isWatched = Boolean(entry?.watched);
+            const hasResume = !isWatched && (entry?.position ?? 0) >= 10;
+
+            return (
+              <TouchableOpacity
+                style={[styles.card, isWatched && styles.cardWatched]}
+                onPress={() => openVideo(item)}
+                activeOpacity={0.85}
+              >
+                <View style={styles.thumbWrapper}>
+                  <Image source={{ uri: item.thumbnail }} style={styles.thumbnail} />
+
+                  {isWatched && (
+                    <View style={[styles.badge, styles.badgeWatched]}>
+                      <Text style={styles.badgeText}>✓ Geschaut</Text>
+                    </View>
+                  )}
+
+                  {hasResume && (
+                    <View style={[styles.badge, styles.badgeResume]}>
+                      <Text style={styles.badgeText}>
+                        ⏸ Weiter bei {formatTimestamp(entry!.position)}
+                      </Text>
+                    </View>
+                  )}
+
+                  {progressPct > 0 && (
+                    <View style={styles.progressTrack}>
+                      <View
+                        style={[
+                          styles.progressFill,
+                          { width: `${isWatched ? 100 : progressPct}%` },
+                        ]}
+                      />
+                    </View>
+                  )}
+                </View>
+
+                <View style={styles.cardFooter}>
+                  <View style={styles.cardTextCol}>
+                    <Text style={styles.videoTitle} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+                    <Text style={styles.videoMeta}>
+                      {item.channelName} · {formatDate(item.published)}
+                    </Text>
+                  </View>
+
+                  <TouchableOpacity
+                    style={styles.watchToggleBtn}
+                    onPress={() => handleToggleWatched(item.videoId)}
+                  >
+                    <Text style={styles.watchToggleText}>{isWatched ? '↺' : '✓'}</Text>
+                  </TouchableOpacity>
+                </View>
+              </TouchableOpacity>
+            );
+          }}
+        />
+      )}
     </SafeAreaView>
   );
 }
@@ -199,103 +427,175 @@ const styles = StyleSheet.create({
   header: {
     paddingHorizontal: 16,
     paddingVertical: 12,
-  },
-  logo: {
-    color: '#f5f5f5',
-    fontSize: 22,
-    fontWeight: '700',
-    letterSpacing: -0.5,
-  },
-  filterWrapper: {
     borderBottomWidth: 1,
-    borderBottomColor: '#1f1f1f',
-    paddingBottom: 12,
+    borderBottomColor: '#222',
   },
-  filterRow: {
-    paddingHorizontal: 16,
+  headerTitle: {
+    color: '#fff',
+    fontSize: 20,
+    fontWeight: '700',
+  },
+  playerSection: {
+    backgroundColor: '#161616',
+    borderBottomWidth: 1,
+    borderBottomColor: '#272727',
+  },
+  webViewWrapper: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    backgroundColor: '#000',
+  },
+  webView: {
+    flex: 1,
+    backgroundColor: '#000',
+  },
+  controlsBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+  },
+  controlBtn: {
+    backgroundColor: '#272727',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  closeBtn: {
+    backgroundColor: '#3a1d1d',
+    marginLeft: 'auto',
+  },
+  controlText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  activeMeta: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  activeTitle: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  activeSub: {
+    color: '#aaa',
+    fontSize: 12,
+    marginTop: 4,
+  },
+  filterBar: {
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1e1e1e',
   },
   chip: {
+    backgroundColor: '#222',
     paddingHorizontal: 14,
     paddingVertical: 7,
-    borderRadius: 20,
-    backgroundColor: '#1c1c1e',
+    borderRadius: 18,
+    marginRight: 8,
   },
   chipActive: {
-    backgroundColor: '#f5f5f5',
+    backgroundColor: '#fff',
   },
   chipText: {
-    color: '#a1a1aa',
+    color: '#ddd',
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   chipTextActive: {
     color: '#0f0f0f',
+    fontWeight: '700',
   },
-  listContent: {
-    padding: 16,
-    gap: 20,
+  center: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   card: {
-    backgroundColor: '#18181b',
-    borderRadius: 12,
-    overflow: 'hidden',
+    marginBottom: 18,
+  },
+  cardWatched: {
+    opacity: 0.65,
+  },
+  thumbWrapper: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    backgroundColor: '#1a1a1a',
+    position: 'relative',
   },
   thumbnail: {
     width: '100%',
-    aspectRatio: 16 / 9,
-    backgroundColor: '#27272a',
+    height: '100%',
   },
-  meta: {
-    padding: 12,
-    gap: 4,
+  badge: {
+    position: 'absolute',
+    bottom: 10,
+    right: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
   },
-  title: {
-    color: '#f4f4f5',
+  badgeWatched: {
+    backgroundColor: 'rgba(22, 101, 52, 0.92)',
+  },
+  badgeResume: {
+    backgroundColor: 'rgba(15, 15, 15, 0.9)',
+    borderWidth: 1,
+    borderColor: '#ff4444',
+  },
+  badgeText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  progressTrack: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 4,
+    backgroundColor: 'rgba(255,255,255,0.25)',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#ff0000',
+  },
+  cardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingTop: 10,
+  },
+  cardTextCol: {
+    flex: 1,
+    paddingRight: 10,
+  },
+  videoTitle: {
+    color: '#fff',
     fontSize: 15,
     fontWeight: '600',
     lineHeight: 20,
   },
-  subtitle: {
-    color: '#71717a',
-    fontSize: 13,
+  videoMeta: {
+    color: '#999',
+    fontSize: 12,
+    marginTop: 4,
   },
-  playerContainer: {
-    flex: 1,
-    backgroundColor: '#000000',
+  watchToggleBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#222',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  playerHeader: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1c1c1e',
-  },
-  closeButton: {
-    color: '#f4f4f5',
+  watchToggleText: {
+    color: '#fff',
     fontSize: 15,
-    fontWeight: '600',
-  },
-  webviewWrapper: {
-    width: '100%',
-    aspectRatio: 16 / 9,
-    backgroundColor: '#000000',
-  },
-  webview: {
-    flex: 1,
-    backgroundColor: '#000000',
-  },
-  playerMeta: {
-    padding: 16,
-    gap: 6,
-  },
-  playerTitle: {
-    color: '#f4f4f5',
-    fontSize: 18,
     fontWeight: '700',
-    lineHeight: 24,
-  },
-  playerChannel: {
-    color: '#a1a1aa',
-    fontSize: 14,
   },
 });
