@@ -15,6 +15,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
@@ -46,6 +47,8 @@ const PLAYBACK_RATES = [1, 1.25, 1.5, 2];
 const EMBED_ORIGIN = 'https://simpletube.app';
 
 export default function App() {
+  const { width, height } = useWindowDimensions();
+
   const [channels, setChannels] = useState<Channel[]>([]);
   const [channelsLoaded, setChannelsLoaded] = useState(false);
   const [videos, setVideos] = useState<VideoItem[]>([]);
@@ -58,7 +61,7 @@ export default function App() {
   const [initialStartSec, setInitialStartSec] = useState<number>(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
 
-  // Kanal-Verwaltung (Modal)
+  // Channel management modal
   const [manageModalVisible, setManageModalVisible] = useState(false);
   const [channelInput, setChannelInput] = useState('');
   const [addingChannel, setAddingChannel] = useState(false);
@@ -67,7 +70,9 @@ export default function App() {
   const webViewRef = useRef<WebView | null>(null);
   const lastSavedRef = useRef<number>(0);
 
-  // Video pausieren, wenn die App minimiert wird (kein Weiterlaufen im Hintergrund)
+  const isFullscreen = Boolean(activeVideo) && width > height;
+
+  // Pause playback when the app goes into the background
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState !== 'active') {
@@ -118,7 +123,7 @@ export default function App() {
             const videoId = String(entry['yt:videoId'] ?? '');
             return {
               videoId,
-              title: String(entry.title ?? 'Ohne Titel'),
+              title: String(entry.title ?? 'Untitled'),
               channelName: channel.name,
               published: String(entry.published ?? ''),
               thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
@@ -161,14 +166,14 @@ export default function App() {
       const resolved = await resolveChannelFromInput(channelInput);
       const exists = channels.some((c) => c.channelId === resolved.channelId);
       if (exists) {
-        setChannelError(`„${resolved.name}“ ist bereits in deiner Liste.`);
+        setChannelError(`"${resolved.name}" is already in your list.`);
         return;
       }
       const next = await saveChannels([...channels, resolved]);
       setChannels(next);
       setChannelInput('');
     } catch (err: any) {
-      setChannelError(err?.message ?? 'Kanal konnte nicht hinzugefügt werden.');
+      setChannelError(err?.message ?? 'Could not add channel.');
     } finally {
       setAddingChannel(false);
     }
@@ -295,6 +300,7 @@ export default function App() {
                 videoId: '${activeVideo.videoId}',
                 host: 'https://www.youtube.com',
                 playerVars: {
+                  hl: 'en',
                   playsinline: 1,
                   autoplay: 1,
                   start: ${Math.floor(initialStartSec)},
@@ -332,29 +338,36 @@ export default function App() {
   const formatDate = (iso: string) => {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    return d.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#0f0f0f" />
+    <SafeAreaView style={[styles.container, isFullscreen && styles.containerFullscreen]}>
+      <StatusBar hidden={isFullscreen} barStyle="light-content" backgroundColor="#0f0f0f" />
 
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>SimpleTube</Text>
-        <TouchableOpacity
-          style={styles.manageHeaderBtn}
-          onPress={() => {
-            setChannelError(null);
-            setManageModalVisible(true);
-          }}
-        >
-          <Text style={styles.manageHeaderBtnText}>+ Kanäle</Text>
-        </TouchableOpacity>
-      </View>
+      {!isFullscreen && (
+        <View style={styles.header}>
+          <Text style={styles.headerTitle}>SimpleTube</Text>
+          <TouchableOpacity
+            style={styles.manageHeaderBtn}
+            activeOpacity={0.75}
+            onPress={() => {
+              setChannelError(null);
+              setManageModalVisible(true);
+            }}
+          >
+            <Text style={styles.manageHeaderBtnText}>+ Channels</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {activeVideo && (
-        <View style={styles.playerSection}>
-          <View style={styles.webViewWrapper}>
+        <View style={[styles.playerSection, isFullscreen && styles.playerSectionFullscreen]}>
+          <View style={[styles.webViewWrapper, isFullscreen && styles.webViewWrapperFullscreen]}>
             <WebView
               ref={webViewRef}
               source={{ html: playerHtml, baseUrl: EMBED_ORIGIN }}
@@ -370,164 +383,208 @@ export default function App() {
             />
           </View>
 
-          <View style={styles.controlsBar}>
-            <TouchableOpacity style={styles.controlBtn} onPress={() => seekBy(-15)}>
-              <Text style={styles.controlText}>-15s</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.controlBtn} onPress={() => seekBy(15)}>
-              <Text style={styles.controlText}>+15s</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.controlBtn} onPress={cyclePlaybackRate}>
-              <Text style={styles.controlText}>{playbackRate}x</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.controlBtn} onPress={restartVideo}>
-              <Text style={styles.controlText}>Von vorne</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.controlBtn}
-              onPress={() =>
-                Linking.openURL(`https://www.youtube.com/watch?v=${activeVideo.videoId}`)
-              }
-            >
-              <Text style={styles.controlText}>YouTube ↗</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.controlBtn, styles.closeBtn]}
-              onPress={() => setActiveVideo(null)}
-            >
-              <Text style={styles.controlText}>Schließen</Text>
-            </TouchableOpacity>
-          </View>
+          {!isFullscreen && (
+            <>
+              <View style={styles.controlsBar}>
+                <TouchableOpacity
+                  style={styles.controlBtn}
+                  activeOpacity={0.75}
+                  onPress={() => seekBy(-15)}
+                >
+                  <Text style={styles.controlText}>-15s</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.controlBtn}
+                  activeOpacity={0.75}
+                  onPress={() => seekBy(15)}
+                >
+                  <Text style={styles.controlText}>+15s</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.controlBtn}
+                  activeOpacity={0.75}
+                  onPress={cyclePlaybackRate}
+                >
+                  <Text style={styles.controlText}>{playbackRate}x</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.controlBtn}
+                  activeOpacity={0.75}
+                  onPress={restartVideo}
+                >
+                  <Text style={styles.controlText}>Restart</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.controlBtn}
+                  activeOpacity={0.75}
+                  onPress={() =>
+                    Linking.openURL(`https://www.youtube.com/watch?v=${activeVideo.videoId}`)
+                  }
+                >
+                  <Text style={styles.controlText}>YouTube ↗</Text>
+                </TouchableOpacity>
+              </View>
 
-          <View style={styles.activeMeta}>
-            <Text style={styles.activeTitle} numberOfLines={2}>
-              {activeVideo.title}
-            </Text>
-            <Text style={styles.activeSub}>
-              {activeVideo.channelName}
-              {watchHistory[activeVideo.videoId]?.position > 0
-                ? ` · Stand: ${formatTimestamp(watchHistory[activeVideo.videoId].position)}`
-                : ''}
-            </Text>
-          </View>
+              <View style={styles.activeMetaRow}>
+                <View style={styles.activeMetaText}>
+                  <Text style={styles.activeTitle} numberOfLines={2}>
+                    {activeVideo.title}
+                  </Text>
+                  <Text style={styles.activeSub}>
+                    {activeVideo.channelName}
+                    {watchHistory[activeVideo.videoId]?.position > 0
+                      ? ` · At ${formatTimestamp(watchHistory[activeVideo.videoId].position)}`
+                      : ''}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.closeIconBtn}
+                  activeOpacity={0.75}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  onPress={() => setActiveVideo(null)}
+                >
+                  <Text style={styles.closeIconText}>✕</Text>
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
         </View>
       )}
 
-      <View style={styles.filterBar}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <TouchableOpacity
-            style={[styles.chip, selectedChannel === 'ALL' && styles.chipActive]}
-            onPress={() => setSelectedChannel('ALL')}
-          >
-            <Text style={[styles.chipText, selectedChannel === 'ALL' && styles.chipTextActive]}>
-              Alle
-            </Text>
-          </TouchableOpacity>
-          {channels.map((ch) => (
-            <TouchableOpacity
-              key={ch.channelId}
-              style={[styles.chip, selectedChannel === ch.name && styles.chipActive]}
-              onPress={() => setSelectedChannel(ch.name)}
-            >
-              <Text
-                style={[styles.chipText, selectedChannel === ch.name && styles.chipTextActive]}
-              >
-                {ch.name}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      </View>
-
-      {loading ? (
-        <View style={styles.center}>
-          <ActivityIndicator size="large" color="#ffffff" />
-        </View>
-      ) : filteredVideos.length === 0 ? (
-        <View style={styles.center}>
-          <Text style={styles.emptyText}>Keine Videos gefunden.</Text>
-          <TouchableOpacity
-            style={styles.emptyBtn}
-            onPress={() => setManageModalVisible(true)}
-          >
-            <Text style={styles.emptyBtnText}>Kanäle verwalten</Text>
-          </TouchableOpacity>
-        </View>
-      ) : (
-        <FlatList
-          data={filteredVideos}
-          keyExtractor={(item) => item.videoId}
-          refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />
-          }
-          renderItem={({ item }) => {
-            const entry = watchHistory[item.videoId];
-            const progressPct =
-              entry && entry.duration > 0
-                ? Math.min(100, Math.round((entry.position / entry.duration) * 100))
-                : 0;
-            const isWatched = Boolean(entry?.watched);
-            const hasResume = !isWatched && (entry?.position ?? 0) >= 10;
-
-            return (
+      {!isFullscreen && (
+        <>
+          <View style={styles.filterBar}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <TouchableOpacity
-                style={[styles.card, isWatched && styles.cardWatched]}
-                onPress={() => openVideo(item)}
-                activeOpacity={0.85}
+                style={[styles.chip, selectedChannel === 'ALL' && styles.chipActive]}
+                activeOpacity={0.8}
+                onPress={() => setSelectedChannel('ALL')}
               >
-                <View style={styles.thumbWrapper}>
-                  <Image source={{ uri: item.thumbnail }} style={styles.thumbnail} />
-
-                  {isWatched && (
-                    <View style={[styles.badge, styles.badgeWatched]}>
-                      <Text style={styles.badgeText}>✓ Geschaut</Text>
-                    </View>
-                  )}
-
-                  {hasResume && (
-                    <View style={[styles.badge, styles.badgeResume]}>
-                      <Text style={styles.badgeText}>
-                        ⏸ Weiter bei {formatTimestamp(entry!.position)}
-                      </Text>
-                    </View>
-                  )}
-
-                  {progressPct > 0 && (
-                    <View style={styles.progressTrack}>
-                      <View
-                        style={[
-                          styles.progressFill,
-                          { width: `${isWatched ? 100 : progressPct}%` },
-                        ]}
-                      />
-                    </View>
-                  )}
-                </View>
-
-                <View style={styles.cardFooter}>
-                  <View style={styles.cardTextCol}>
-                    <Text style={styles.videoTitle} numberOfLines={2}>
-                      {item.title}
-                    </Text>
-                    <Text style={styles.videoMeta}>
-                      {item.channelName} · {formatDate(item.published)}
-                    </Text>
-                  </View>
-
-                  <TouchableOpacity
-                    style={styles.watchToggleBtn}
-                    onPress={() => handleToggleWatched(item.videoId)}
-                  >
-                    <Text style={styles.watchToggleText}>{isWatched ? '↺' : '✓'}</Text>
-                  </TouchableOpacity>
-                </View>
+                <Text style={[styles.chipText, selectedChannel === 'ALL' && styles.chipTextActive]}>
+                  All
+                </Text>
               </TouchableOpacity>
-            );
-          }}
-        />
+              {channels.map((ch) => (
+                <TouchableOpacity
+                  key={ch.channelId}
+                  style={[styles.chip, selectedChannel === ch.name && styles.chipActive]}
+                  activeOpacity={0.8}
+                  onPress={() => setSelectedChannel(ch.name)}
+                >
+                  <Text
+                    style={[styles.chipText, selectedChannel === ch.name && styles.chipTextActive]}
+                  >
+                    {ch.name}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          </View>
+
+          {loading ? (
+            <View style={styles.center}>
+              <ActivityIndicator size="large" color="#ffffff" />
+            </View>
+          ) : filteredVideos.length === 0 ? (
+            <View style={styles.center}>
+              <Text style={styles.emptyText}>No videos found.</Text>
+              <TouchableOpacity
+                style={styles.emptyBtn}
+                activeOpacity={0.8}
+                onPress={() => setManageModalVisible(true)}
+              >
+                <Text style={styles.emptyBtnText}>Manage Channels</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <FlatList
+              data={filteredVideos}
+              keyExtractor={(item) => item.videoId}
+              refreshControl={
+                <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />
+              }
+              renderItem={({ item }) => {
+                const entry = watchHistory[item.videoId];
+                const progressPct =
+                  entry && entry.duration > 0
+                    ? Math.min(100, Math.round((entry.position / entry.duration) * 100))
+                    : 0;
+                const isWatched = Boolean(entry?.watched);
+                const hasResume = !isWatched && (entry?.position ?? 0) >= 10;
+
+                return (
+                  <TouchableOpacity
+                    style={[styles.card, isWatched && styles.cardWatched]}
+                    onPress={() => openVideo(item)}
+                    activeOpacity={0.85}
+                  >
+                    <View style={styles.thumbWrapper}>
+                      <Image source={{ uri: item.thumbnail }} style={styles.thumbnail} />
+
+                      {isWatched && (
+                        <View style={[styles.badge, styles.badgeWatched]}>
+                          <Text style={styles.badgeText}>✓ Watched</Text>
+                        </View>
+                      )}
+
+                      {hasResume && (
+                        <View style={[styles.badge, styles.badgeResume]}>
+                          <Text style={styles.badgeText}>
+                            ⏸ Resume at {formatTimestamp(entry!.position)}
+                          </Text>
+                        </View>
+                      )}
+
+                      {progressPct > 0 && (
+                        <View style={styles.progressTrack}>
+                          <View
+                            style={[
+                              styles.progressFill,
+                              { width: `${isWatched ? 100 : progressPct}%` },
+                            ]}
+                          />
+                        </View>
+                      )}
+                    </View>
+
+                    <View style={styles.cardFooter}>
+                      <View style={styles.cardTextCol}>
+                        <Text style={styles.videoTitle} numberOfLines={2}>
+                          {item.title}
+                        </Text>
+                        <Text style={styles.videoMeta}>
+                          {item.channelName} · {formatDate(item.published)}
+                        </Text>
+                      </View>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.watchToggleBtn,
+                          isWatched && styles.watchToggleBtnActive,
+                        ]}
+                        activeOpacity={0.75}
+                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        onPress={() => handleToggleWatched(item.videoId)}
+                      >
+                        <Text
+                          style={[
+                            styles.watchToggleText,
+                            isWatched && styles.watchToggleTextActive,
+                          ]}
+                        >
+                          {isWatched ? '↺' : '✓'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </TouchableOpacity>
+                );
+              }}
+            />
+          )}
+        </>
       )}
 
-      {/* Modal: Kanäle hinzufügen & entfernen */}
+      {/* Modal: Add & remove channels */}
       <Modal
         visible={manageModalVisible}
         animationType="slide"
@@ -536,9 +593,13 @@ export default function App() {
       >
         <SafeAreaView style={styles.modalContainer}>
           <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Kanäle verwalten</Text>
-            <TouchableOpacity onPress={() => setManageModalVisible(false)}>
-              <Text style={styles.modalDoneText}>Fertig</Text>
+            <Text style={styles.modalTitle}>Manage Channels</Text>
+            <TouchableOpacity
+              style={styles.modalDoneBtn}
+              activeOpacity={0.75}
+              onPress={() => setManageModalVisible(false)}
+            >
+              <Text style={styles.modalDoneText}>Done</Text>
             </TouchableOpacity>
           </View>
 
@@ -546,7 +607,7 @@ export default function App() {
             <View style={styles.inputRow}>
               <TextInput
                 style={styles.input}
-                placeholder="YouTube-Link, @Handle oder UC-ID..."
+                placeholder="YouTube link, @handle, or UC ID..."
                 placeholderTextColor="#777"
                 value={channelInput}
                 onChangeText={(text) => {
@@ -559,20 +620,24 @@ export default function App() {
                 onSubmitEditing={handleAddChannel}
               />
               <TouchableOpacity
-                style={[styles.addBtn, addingChannel && styles.addBtnDisabled]}
+                style={[
+                  styles.addBtn,
+                  (!channelInput.trim() || addingChannel) && styles.addBtnDisabled,
+                ]}
+                activeOpacity={0.8}
                 onPress={handleAddChannel}
-                disabled={addingChannel}
+                disabled={!channelInput.trim() || addingChannel}
               >
                 {addingChannel ? (
                   <ActivityIndicator size="small" color="#0f0f0f" />
                 ) : (
-                  <Text style={styles.addBtnText}>Hinzufügen</Text>
+                  <Text style={styles.addBtnText}>Add</Text>
                 )}
               </TouchableOpacity>
             </View>
 
             <Text style={styles.inputHint}>
-              Unterstützt Kanal-Links (@Name), Video-Links und direkte UC-IDs.
+              Supports channel links (@handle), video links, and direct UC IDs.
             </Text>
 
             {channelError && <Text style={styles.errorText}>{channelError}</Text>}
@@ -590,15 +655,20 @@ export default function App() {
                 </View>
                 <TouchableOpacity
                   style={styles.removeBtn}
+                  activeOpacity={0.75}
                   onPress={() => handleRemoveChannel(item)}
                 >
-                  <Text style={styles.removeBtnText}>Entfernen</Text>
+                  <Text style={styles.removeBtnText}>Remove</Text>
                 </TouchableOpacity>
               </View>
             )}
             ListFooterComponent={
-              <TouchableOpacity style={styles.resetBtn} onPress={handleResetChannels}>
-                <Text style={styles.resetBtnText}>Standard-Kanäle wiederherstellen</Text>
+              <TouchableOpacity
+                style={styles.resetBtn}
+                activeOpacity={0.75}
+                onPress={handleResetChannels}
+              >
+                <Text style={styles.resetBtnText}>Restore default channels</Text>
               </TouchableOpacity>
             }
           />
@@ -614,6 +684,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#0f0f0f',
     paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0,
   },
+  containerFullscreen: {
+    backgroundColor: '#000',
+    paddingTop: 0,
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -627,12 +701,15 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 20,
     fontWeight: '700',
+    letterSpacing: -0.3,
   },
   manageHeaderBtn: {
-    backgroundColor: '#222',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
+    backgroundColor: '#1e1e1e',
+    borderWidth: 1,
+    borderColor: '#333',
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 18,
   },
   manageHeaderBtnText: {
     color: '#fff',
@@ -640,14 +717,23 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   playerSection: {
-    backgroundColor: '#161616',
+    backgroundColor: '#141414',
     borderBottomWidth: 1,
-    borderBottomColor: '#272727',
+    borderBottomColor: '#262626',
+  },
+  playerSectionFullscreen: {
+    flex: 1,
+    backgroundColor: '#000',
+    borderBottomWidth: 0,
   },
   webViewWrapper: {
     width: '100%',
     aspectRatio: 16 / 9,
     backgroundColor: '#000',
+  },
+  webViewWrapperFullscreen: {
+    flex: 1,
+    aspectRatio: undefined,
   },
   webView: {
     flex: 1,
@@ -655,39 +741,62 @@ const styles = StyleSheet.create({
   },
   controlsBar: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
+    alignItems: 'center',
+    gap: 6,
     paddingHorizontal: 12,
     paddingTop: 10,
   },
   controlBtn: {
-    backgroundColor: '#272727',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-  closeBtn: {
-    backgroundColor: '#3a1d1d',
-    marginLeft: 'auto',
+    flex: 1,
+    backgroundColor: '#222',
+    borderWidth: 1,
+    borderColor: '#303030',
+    paddingVertical: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   controlText: {
-    color: '#fff',
+    color: '#f2f2f2',
     fontSize: 12,
     fontWeight: '600',
   },
-  activeMeta: {
+  activeMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
     paddingHorizontal: 12,
     paddingVertical: 10,
+    gap: 10,
+  },
+  activeMetaText: {
+    flex: 1,
   },
   activeTitle: {
     color: '#fff',
     fontSize: 15,
     fontWeight: '600',
+    lineHeight: 20,
   },
   activeSub: {
-    color: '#aaa',
+    color: '#999',
     fontSize: 12,
-    marginTop: 4,
+    marginTop: 3,
+  },
+  closeIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#262626',
+    borderWidth: 1,
+    borderColor: '#363636',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  closeIconText: {
+    color: '#ddd',
+    fontSize: 13,
+    fontWeight: '700',
   },
   filterBar: {
     paddingVertical: 10,
@@ -696,7 +805,9 @@ const styles = StyleSheet.create({
     borderBottomColor: '#1e1e1e',
   },
   chip: {
-    backgroundColor: '#222',
+    backgroundColor: '#1d1d1d',
+    borderWidth: 1,
+    borderColor: '#2c2c2c',
     paddingHorizontal: 14,
     paddingVertical: 7,
     borderRadius: 18,
@@ -704,6 +815,7 @@ const styles = StyleSheet.create({
   },
   chipActive: {
     backgroundColor: '#fff',
+    borderColor: '#fff',
   },
   chipText: {
     color: '#ddd',
@@ -727,9 +839,11 @@ const styles = StyleSheet.create({
   },
   emptyBtn: {
     backgroundColor: '#222',
+    borderWidth: 1,
+    borderColor: '#333',
     paddingHorizontal: 16,
     paddingVertical: 10,
-    borderRadius: 8,
+    borderRadius: 10,
   },
   emptyBtnText: {
     color: '#fff',
@@ -807,17 +921,26 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   watchToggleBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: '#222',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#1d1d1d',
+    borderWidth: 1,
+    borderColor: '#303030',
     justifyContent: 'center',
     alignItems: 'center',
   },
+  watchToggleBtnActive: {
+    backgroundColor: 'rgba(22, 101, 52, 0.35)',
+    borderColor: '#2e7d4b',
+  },
   watchToggleText: {
-    color: '#fff',
+    color: '#ddd',
     fontSize: 15,
     fontWeight: '700',
+  },
+  watchToggleTextActive: {
+    color: '#86efac',
   },
   modalContainer: {
     flex: 1,
@@ -837,9 +960,17 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '700',
   },
+  modalDoneBtn: {
+    backgroundColor: '#222',
+    borderWidth: 1,
+    borderColor: '#333',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
   modalDoneText: {
     color: '#fff',
-    fontSize: 16,
+    fontSize: 14,
     fontWeight: '600',
   },
   addSection: {
@@ -853,25 +984,25 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    backgroundColor: '#1e1e1e',
+    backgroundColor: '#1c1c1c',
     color: '#fff',
     borderWidth: 1,
     borderColor: '#333',
-    borderRadius: 8,
+    borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
   },
   addBtn: {
     backgroundColor: '#fff',
-    borderRadius: 8,
-    paddingHorizontal: 14,
+    borderRadius: 10,
+    paddingHorizontal: 16,
     justifyContent: 'center',
     alignItems: 'center',
-    minWidth: 96,
+    minWidth: 76,
   },
   addBtnDisabled: {
-    opacity: 0.6,
+    opacity: 0.45,
   },
   addBtnText: {
     color: '#0f0f0f',
@@ -915,9 +1046,11 @@ const styles = StyleSheet.create({
   },
   removeBtn: {
     backgroundColor: '#2a1818',
-    paddingHorizontal: 10,
+    borderWidth: 1,
+    borderColor: '#4a2525',
+    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 6,
+    borderRadius: 8,
   },
   removeBtnText: {
     color: '#ff8787',
@@ -928,8 +1061,10 @@ const styles = StyleSheet.create({
     marginTop: 24,
     paddingVertical: 12,
     alignItems: 'center',
-    borderRadius: 8,
-    backgroundColor: '#1d1d1d',
+    borderRadius: 10,
+    backgroundColor: '#1c1c1c',
+    borderWidth: 1,
+    borderColor: '#2c2c2c',
   },
   resetBtnText: {
     color: '#bbb',
