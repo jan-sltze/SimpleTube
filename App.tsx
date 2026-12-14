@@ -38,7 +38,6 @@ export default function App() {
     ? videos.filter((v) => v.channelId === selectedChannel)
     : videos;
 
-  // Verhindert, dass Klicks auf das YouTube-Logo im Player das normale YouTube öffnen
   const handleNavigationRequest = (request: WebViewNavigation) => {
     const { url } = request;
     if (
@@ -64,12 +63,10 @@ export default function App() {
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="light-content" />
 
-      {/* Header */}
       <View style={styles.header}>
         <Text style={styles.logo}>simpletube</Text>
       </View>
 
-      {/* Kanal-Filterleiste */}
       <View style={styles.filterWrapper}>
         <ScrollView
           horizontal
@@ -115,7 +112,6 @@ export default function App() {
         </ScrollView>
       </View>
 
-      {/* Chronologischer Video-Feed */}
       <FlatList
         data={filteredVideos}
         keyExtractor={(item) => item.id}
@@ -149,7 +145,6 @@ export default function App() {
         )}
       />
 
-      {/* Ablenkungsfreier Player */}
       <Modal
         visible={activeVideo !== null}
         animationType="slide"
