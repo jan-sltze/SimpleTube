@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   Image,
   Linking,
+  Modal,
   Platform,
   RefreshControl,
   SafeAreaView,
@@ -11,12 +13,19 @@ import {
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { XMLParser } from 'fast-xml-parser';
-import { ALLOWED_CHANNELS, toLongFormPlaylistId } from './src/channels';
+import { Channel, toLongFormPlaylistId } from './src/channels';
+import {
+  loadChannels,
+  resetDefaultChannels,
+  resolveChannelFromInput,
+  saveChannels,
+} from './src/channelStorage';
 import {
   formatTimestamp,
   loadWatchHistory,
@@ -37,6 +46,8 @@ const PLAYBACK_RATES = [1, 1.25, 1.5, 2];
 const EMBED_ORIGIN = 'https://simpletube.app';
 
 export default function App() {
+  const [channels, setChannels] = useState<Channel[]>([]);
+  const [channelsLoaded, setChannelsLoaded] = useState(false);
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -47,18 +58,46 @@ export default function App() {
   const [initialStartSec, setInitialStartSec] = useState<number>(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
 
+  // Kanal-Verwaltung (Modal)
+  const [manageModalVisible, setManageModalVisible] = useState(false);
+  const [channelInput, setChannelInput] = useState('');
+  const [addingChannel, setAddingChannel] = useState(false);
+  const [channelError, setChannelError] = useState<string | null>(null);
+
   const webViewRef = useRef<WebView | null>(null);
   const lastSavedRef = useRef<number>(0);
 
-  const validChannels = useMemo(
-    () =>
-      ALLOWED_CHANNELS.filter(
-        (c) => c.channelId.startsWith('UC') && !c.channelId.includes('HIER_')
-      ),
-    []
-  );
+  // Video pausieren, wenn die App minimiert wird (kein Weiterlaufen im Hintergrund)
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') {
+        webViewRef.current?.injectJavaScript(`
+          if (window.player && typeof window.player.pauseVideo === 'function') {
+            window.player.pauseVideo();
+          }
+          true;
+        `);
+      }
+    });
+    return () => subscription.remove();
+  }, []);
 
-  const fetchVideos = useCallback(async () => {
+  useEffect(() => {
+    loadChannels().then((loaded) => {
+      setChannels(loaded);
+      setChannelsLoaded(true);
+    });
+    loadWatchHistory().then(setWatchHistory);
+  }, []);
+
+  const fetchVideos = useCallback(async (targetChannels: Channel[]) => {
+    if (targetChannels.length === 0) {
+      setVideos([]);
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
     const parser = new XMLParser({
       ignoreAttributes: false,
       isArray: (name) => name === 'entry',
@@ -66,7 +105,7 @@ export default function App() {
 
     try {
       const results = await Promise.all(
-        validChannels.map(async (channel) => {
+        targetChannels.map(async (channel) => {
           const playlistId = toLongFormPlaylistId(channel.channelId);
           const url = `https://www.youtube.com/feeds/videos.xml?playlist_id=${playlistId}`;
           const res = await fetch(url);
@@ -101,17 +140,55 @@ export default function App() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [validChannels]);
+  }, []);
 
   useEffect(() => {
-    loadWatchHistory().then(setWatchHistory);
-    fetchVideos();
-  }, [fetchVideos]);
+    if (!channelsLoaded) return;
+    setLoading(true);
+    fetchVideos(channels);
+  }, [channels, channelsLoaded, fetchVideos]);
 
   const onRefresh = () => {
     setRefreshing(true);
     loadWatchHistory().then(setWatchHistory);
-    fetchVideos();
+    fetchVideos(channels);
+  };
+
+  const handleAddChannel = async () => {
+    setChannelError(null);
+    setAddingChannel(true);
+    try {
+      const resolved = await resolveChannelFromInput(channelInput);
+      const exists = channels.some((c) => c.channelId === resolved.channelId);
+      if (exists) {
+        setChannelError(`„${resolved.name}“ ist bereits in deiner Liste.`);
+        return;
+      }
+      const next = await saveChannels([...channels, resolved]);
+      setChannels(next);
+      setChannelInput('');
+    } catch (err: any) {
+      setChannelError(err?.message ?? 'Kanal konnte nicht hinzugefügt werden.');
+    } finally {
+      setAddingChannel(false);
+    }
+  };
+
+  const handleRemoveChannel = async (channelToRemove: Channel) => {
+    const next = await saveChannels(
+      channels.filter((c) => c.channelId !== channelToRemove.channelId)
+    );
+    setChannels(next);
+    if (selectedChannel === channelToRemove.name) {
+      setSelectedChannel('ALL');
+    }
+  };
+
+  const handleResetChannels = async () => {
+    setChannelError(null);
+    const restored = await resetDefaultChannels();
+    setChannels(restored);
+    setSelectedChannel('ALL');
   };
 
   const openVideo = (video: VideoItem) => {
@@ -264,6 +341,15 @@ export default function App() {
 
       <View style={styles.header}>
         <Text style={styles.headerTitle}>SimpleTube</Text>
+        <TouchableOpacity
+          style={styles.manageHeaderBtn}
+          onPress={() => {
+            setChannelError(null);
+            setManageModalVisible(true);
+          }}
+        >
+          <Text style={styles.manageHeaderBtnText}>+ Kanäle</Text>
+        </TouchableOpacity>
       </View>
 
       {activeVideo && (
@@ -278,7 +364,7 @@ export default function App() {
               domStorageEnabled
               allowsInlineMediaPlayback
               allowsFullscreenVideo
-              allowsPictureInPictureMediaPlayback
+              allowsPictureInPictureMediaPlayback={false}
               mediaPlaybackRequiresUserAction={false}
               onMessage={handlePlayerMessage}
             />
@@ -337,7 +423,7 @@ export default function App() {
               Alle
             </Text>
           </TouchableOpacity>
-          {validChannels.map((ch) => (
+          {channels.map((ch) => (
             <TouchableOpacity
               key={ch.channelId}
               style={[styles.chip, selectedChannel === ch.name && styles.chipActive]}
@@ -356,6 +442,16 @@ export default function App() {
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color="#ffffff" />
+        </View>
+      ) : filteredVideos.length === 0 ? (
+        <View style={styles.center}>
+          <Text style={styles.emptyText}>Keine Videos gefunden.</Text>
+          <TouchableOpacity
+            style={styles.emptyBtn}
+            onPress={() => setManageModalVisible(true)}
+          >
+            <Text style={styles.emptyBtnText}>Kanäle verwalten</Text>
+          </TouchableOpacity>
         </View>
       ) : (
         <FlatList
@@ -430,6 +526,84 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Modal: Kanäle hinzufügen & entfernen */}
+      <Modal
+        visible={manageModalVisible}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setManageModalVisible(false)}
+      >
+        <SafeAreaView style={styles.modalContainer}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>Kanäle verwalten</Text>
+            <TouchableOpacity onPress={() => setManageModalVisible(false)}>
+              <Text style={styles.modalDoneText}>Fertig</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.addSection}>
+            <View style={styles.inputRow}>
+              <TextInput
+                style={styles.input}
+                placeholder="YouTube-Link, @Handle oder UC-ID..."
+                placeholderTextColor="#777"
+                value={channelInput}
+                onChangeText={(text) => {
+                  setChannelInput(text);
+                  if (channelError) setChannelError(null);
+                }}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="done"
+                onSubmitEditing={handleAddChannel}
+              />
+              <TouchableOpacity
+                style={[styles.addBtn, addingChannel && styles.addBtnDisabled]}
+                onPress={handleAddChannel}
+                disabled={addingChannel}
+              >
+                {addingChannel ? (
+                  <ActivityIndicator size="small" color="#0f0f0f" />
+                ) : (
+                  <Text style={styles.addBtnText}>Hinzufügen</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.inputHint}>
+              Unterstützt Kanal-Links (@Name), Video-Links und direkte UC-IDs.
+            </Text>
+
+            {channelError && <Text style={styles.errorText}>{channelError}</Text>}
+          </View>
+
+          <FlatList
+            data={channels}
+            keyExtractor={(item) => item.channelId}
+            contentContainerStyle={styles.channelList}
+            renderItem={({ item }) => (
+              <View style={styles.channelRow}>
+                <View style={styles.channelInfo}>
+                  <Text style={styles.channelRowName}>{item.name}</Text>
+                  <Text style={styles.channelRowId}>{item.channelId}</Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.removeBtn}
+                  onPress={() => handleRemoveChannel(item)}
+                >
+                  <Text style={styles.removeBtnText}>Entfernen</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+            ListFooterComponent={
+              <TouchableOpacity style={styles.resetBtn} onPress={handleResetChannels}>
+                <Text style={styles.resetBtnText}>Standard-Kanäle wiederherstellen</Text>
+              </TouchableOpacity>
+            }
+          />
+        </SafeAreaView>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -441,6 +615,9 @@ const styles = StyleSheet.create({
     paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0,
   },
   header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: 1,
@@ -450,6 +627,17 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 20,
     fontWeight: '700',
+  },
+  manageHeaderBtn: {
+    backgroundColor: '#222',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+  manageHeaderBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
   },
   playerSection: {
     backgroundColor: '#161616',
@@ -530,6 +718,23 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    paddingHorizontal: 24,
+  },
+  emptyText: {
+    color: '#999',
+    fontSize: 15,
+    marginBottom: 12,
+  },
+  emptyBtn: {
+    backgroundColor: '#222',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  emptyBtnText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
   },
   card: {
     marginBottom: 18,
@@ -553,4 +758,182 @@ const styles = StyleSheet.create({
     right: 10,
     paddingHorizontal: 9,
     paddingVertical: 4,
-    borderRadius:
+    borderRadius: 6,
+  },
+  badgeWatched: {
+    backgroundColor: 'rgba(22, 101, 52, 0.92)',
+  },
+  badgeResume: {
+    backgroundColor: 'rgba(15, 15, 15, 0.9)',
+    borderWidth: 1,
+    borderColor: '#ff4444',
+  },
+  badgeText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  progressTrack: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 4,
+    backgroundColor: 'rgba(255,255,255,0.25)',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#ff0000',
+  },
+  cardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingTop: 10,
+  },
+  cardTextCol: {
+    flex: 1,
+    paddingRight: 10,
+  },
+  videoTitle: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
+  },
+  videoMeta: {
+    color: '#999',
+    fontSize: 12,
+    marginTop: 4,
+  },
+  watchToggleBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#222',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  watchToggleText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  modalContainer: {
+    flex: 1,
+    backgroundColor: '#121212',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#242424',
+  },
+  modalTitle: {
+    color: '#fff',
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  modalDoneText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  addSection: {
+    padding: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#242424',
+  },
+  inputRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  input: {
+    flex: 1,
+    backgroundColor: '#1e1e1e',
+    color: '#fff',
+    borderWidth: 1,
+    borderColor: '#333',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  addBtn: {
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+    minWidth: 96,
+  },
+  addBtnDisabled: {
+    opacity: 0.6,
+  },
+  addBtnText: {
+    color: '#0f0f0f',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  inputHint: {
+    color: '#888',
+    fontSize: 12,
+    marginTop: 8,
+  },
+  errorText: {
+    color: '#ff6b6b',
+    fontSize: 13,
+    marginTop: 8,
+  },
+  channelList: {
+    padding: 16,
+  },
+  channelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#202020',
+  },
+  channelInfo: {
+    flex: 1,
+    paddingRight: 12,
+  },
+  channelRowName: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  channelRowId: {
+    color: '#777',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  removeBtn: {
+    backgroundColor: '#2a1818',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  removeBtnText: {
+    color: '#ff8787',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  resetBtn: {
+    marginTop: 24,
+    paddingVertical: 12,
+    alignItems: 'center',
+    borderRadius: 8,
+    backgroundColor: '#1d1d1d',
+  },
+  resetBtnText: {
+    color: '#bbb',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+});
