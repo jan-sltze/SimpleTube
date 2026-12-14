@@ -16,18 +16,15 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
-      - name: Setup Expo & EAS
-        uses: expo/expo-github-action@v8
-        with:
-          eas-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
-
-      - name: Install dependencies
+      - name: Install dependencies and EAS CLI
         run: |
           npm install --legacy-peer-deps
           npx expo install --fix
+          npm install -g eas-cli
 
       - name: Publish EAS Update
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: eas update --branch main --message "${{ github.event.head_commit.message }}" --non-interactive
