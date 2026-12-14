@@ -3,7 +3,7 @@
     "name": "SimpleTube",
     "slug": "simpletube",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "dark",
     "runtimeVersion": {
       "policy": "sdkVersion"
