@@ -23,18 +23,24 @@ import { Channel } from './src/channels';
 import {
   ChannelContinuationState,
   ChannelSearchResult,
+  DefaultHomeView,
   fetchChannelVideosPage,
   fetchMoreChannelVideos,
   fetchVideosForChannel,
   FeedVideoItem,
   HistoryVideoMeta,
   loadChannels,
+  loadDefaultHome,
   loadHistoryMeta,
+  loadWatchlist,
   resetDefaultChannels,
   resolveChannelFromInput,
   saveChannels,
+  saveDefaultHome,
   searchYouTubeChannels,
+  toggleWatchlistItem,
   upsertHistoryMeta,
+  WatchlistVideoItem,
 } from './src/channelStorage';
 import {
   formatTimestamp,
@@ -55,10 +61,15 @@ export default function App() {
   const [videos, setVideos] = useState<FeedVideoItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [selectedChannel, setSelectedChannel] = useState<string>('ALL');
+
+  const [defaultHome, setDefaultHome] = useState<DefaultHomeView>('WATCHLIST');
+  const [selectedChannel, setSelectedChannel] = useState<string>('WATCHLIST');
   const [browsingChannel, setBrowsingChannel] = useState<Channel | null>(null);
   const [channelListExpanded, setChannelListExpanded] = useState(false);
   const [showWatched, setShowWatched] = useState(false);
+
+  const [watchlist, setWatchlist] = useState<WatchlistVideoItem[]>([]);
+  const [watchlistLoaded, setWatchlistLoaded] = useState(false);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryMap>({});
   const [historyMeta, setHistoryMeta] = useState<Record<string, HistoryVideoMeta>>({});
 
@@ -108,8 +119,18 @@ export default function App() {
     [channels]
   );
 
+  const watchlistIds = useMemo(
+    () => new Set(watchlist.map((item) => item.videoId)),
+    [watchlist]
+  );
+
+  const unwatchedWatchlistCount = useMemo(
+    () => watchlist.filter((item) => !watchHistory[item.videoId]?.watched).length,
+    [watchlist, watchHistory]
+  );
+
   const selectedChannelObj = useMemo(() => {
-    if (selectedChannel === 'ALL') return null;
+    if (selectedChannel === 'ALL' || selectedChannel === 'WATCHLIST') return null;
     const saved = channels.find((c) => c.name === selectedChannel);
     if (saved) return saved;
     if (browsingChannel && browsingChannel.name === selectedChannel) {
@@ -133,6 +154,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    loadDefaultHome().then((savedHome) => {
+      setDefaultHome(savedHome);
+      setSelectedChannel(savedHome);
+    });
+    loadWatchlist().then((items) => {
+      setWatchlist(items);
+      setWatchlistLoaded(true);
+    });
     loadChannels().then((loaded) => {
       setChannels(loaded);
       setChannelsLoaded(true);
@@ -236,11 +265,24 @@ export default function App() {
     setRefreshing(true);
     loadWatchHistory().then(setWatchHistory);
     loadHistoryMeta().then(setHistoryMeta);
-    if (selectedChannelObj) {
+    loadWatchlist().then(setWatchlist);
+    if (selectedChannel === 'WATCHLIST') {
+      setRefreshing(false);
+    } else if (selectedChannelObj) {
       loadSingleChannelPage(selectedChannelObj);
     } else {
       fetchVideos(channels);
     }
+  };
+
+  const handleChangeDefaultHome = async (nextDefault: DefaultHomeView) => {
+    setDefaultHome(nextDefault);
+    await saveDefaultHome(nextDefault);
+  };
+
+  const handleToggleWatchlist = async (video: FeedVideoItem) => {
+    const updated = await toggleWatchlistItem(video);
+    setWatchlist(updated);
   };
 
   const handleAddChannel = async () => {
@@ -281,7 +323,7 @@ export default function App() {
       );
       setChannels(next);
       if (selectedChannel === item.name) {
-        setSelectedChannel('ALL');
+        setSelectedChannel(defaultHome);
       }
     } else {
       const next = await saveChannels([
@@ -301,7 +343,7 @@ export default function App() {
     );
     setChannels(next);
     if (selectedChannel === channelToRemove.name) {
-      setSelectedChannel('ALL');
+      setSelectedChannel(defaultHome);
     }
   };
 
@@ -310,7 +352,7 @@ export default function App() {
     const restored = await resetDefaultChannels();
     setChannels(restored);
     setBrowsingChannel(null);
-    setSelectedChannel('ALL');
+    setSelectedChannel(defaultHome);
   };
 
   const handleSearchSubmit = async () => {
@@ -473,6 +515,7 @@ export default function App() {
     const knownItem =
       videoItem ??
       historyMeta[videoId] ??
+      watchlist.find((v) => v.videoId === videoId) ??
       videos.find((v) => v.videoId === videoId) ??
       channelVideos.find((v) => v.videoId === videoId) ??
       previewVideos.find((v) => v.videoId === videoId) ??
@@ -550,10 +593,11 @@ export default function App() {
   }, [activeVideo, initialStartSec]);
 
   const channelScopeVideos = useMemo(() => {
+    if (selectedChannel === 'WATCHLIST') return watchlist;
     if (selectedChannel === 'ALL') return videos;
     if (channelVideos.length > 0) return channelVideos;
     return videos.filter((v) => v.channelName === selectedChannel);
-  }, [videos, selectedChannel, channelVideos]);
+  }, [videos, selectedChannel, channelVideos, watchlist]);
 
   const watchedCount = useMemo(
     () => channelScopeVideos.filter((v) => Boolean(watchHistory[v.videoId]?.watched)).length,
@@ -572,6 +616,7 @@ export default function App() {
     const feedLookup = new Map<string, FeedVideoItem>();
     for (const v of videos) feedLookup.set(v.videoId, v);
     for (const v of channelVideos) feedLookup.set(v.videoId, v);
+    for (const v of watchlist) feedLookup.set(v.videoId, v);
     if (activeVideo) feedLookup.set(activeVideo.videoId, activeVideo);
 
     const ids = new Set<string>([
@@ -616,7 +661,7 @@ export default function App() {
       return combined.filter((item) => Boolean(watchHistory[item.videoId]?.watched));
     }
     return combined;
-  }, [historyMeta, watchHistory, videos, channelVideos, activeVideo, historyFilter]);
+  }, [historyMeta, watchHistory, videos, channelVideos, watchlist, activeVideo, historyFilter]);
 
   const localMatchingVideos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -639,10 +684,18 @@ export default function App() {
   };
 
   const activeHeaderLabel =
-    selectedChannel === 'ALL' ? 'All Channels' : selectedChannel;
+    selectedChannel === 'WATCHLIST'
+      ? 'Watchlist'
+      : selectedChannel === 'ALL'
+      ? 'All Channels'
+      : selectedChannel;
 
   const isFeedLoading =
-    selectedChannel === 'ALL' ? loading : loadingChannelPage;
+    selectedChannel === 'WATCHLIST'
+      ? !watchlistLoaded
+      : selectedChannel === 'ALL'
+      ? loading
+      : loadingChannelPage;
 
   const canLoadMore =
     Boolean(selectedChannelObj) && Boolean(channelContinuation?.token);
@@ -654,6 +707,13 @@ export default function App() {
       (c) => c.name.toLowerCase() === activeVideo.channelName.toLowerCase()
     );
   }, [activeVideo, channels]);
+
+  const isActiveInWatchlist = Boolean(
+    activeVideo && watchlistIds.has(activeVideo.videoId)
+  );
+
+  const showChannelNameOnCard =
+    selectedChannel === 'ALL' || selectedChannel === 'WATCHLIST';
 
   return (
     <SafeAreaView style={[styles.container, isFullscreen && styles.containerFullscreen]}>
@@ -808,14 +868,33 @@ export default function App() {
                     )}
                   </View>
                 </View>
-                <TouchableOpacity
-                  style={styles.closeIconBtn}
-                  activeOpacity={0.65}
-                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                  onPress={() => setActiveVideo(null)}
-                >
-                  <Feather name="x" size={16} color="#999999" />
-                </TouchableOpacity>
+
+                <View style={styles.activeRightActions}>
+                  <TouchableOpacity
+                    style={[
+                      styles.nowPlayingActionBtn,
+                      isActiveInWatchlist && styles.nowPlayingActionBtnActive,
+                    ]}
+                    activeOpacity={0.65}
+                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+                    onPress={() => handleToggleWatchlist(activeVideo)}
+                  >
+                    <Feather
+                      name="bookmark"
+                      size={15}
+                      color={isActiveInWatchlist ? '#F2F2F2' : '#8E8E8E'}
+                    />
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={styles.nowPlayingActionBtn}
+                    activeOpacity={0.65}
+                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
+                    onPress={() => setActiveVideo(null)}
+                  >
+                    <Feather name="x" size={16} color="#999999" />
+                  </TouchableOpacity>
+                </View>
               </View>
             </View>
           )}
@@ -836,18 +915,60 @@ export default function App() {
                   activeOpacity={0.65}
                   onPress={() => {
                     setBrowsingChannel(null);
+                    setSelectedChannel('WATCHLIST');
+                    setChannelListExpanded(false);
+                  }}
+                >
+                  <View style={styles.verticalChannelLeft}>
+                    <Text
+                      style={[
+                        styles.verticalChannelName,
+                        selectedChannel === 'WATCHLIST' &&
+                          styles.verticalChannelNameActive,
+                      ]}
+                    >
+                      Watchlist
+                    </Text>
+                    {unwatchedWatchlistCount > 0 && (
+                      <Text style={styles.channelCountBadge}>
+                        {unwatchedWatchlistCount}
+                      </Text>
+                    )}
+                    {defaultHome === 'WATCHLIST' && (
+                      <View style={styles.defaultHomePill}>
+                        <Text style={styles.defaultHomePillText}>Default</Text>
+                      </View>
+                    )}
+                  </View>
+                  {selectedChannel === 'WATCHLIST' && (
+                    <View style={styles.activeDot} />
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.verticalChannelItem}
+                  activeOpacity={0.65}
+                  onPress={() => {
+                    setBrowsingChannel(null);
                     setSelectedChannel('ALL');
                     setChannelListExpanded(false);
                   }}
                 >
-                  <Text
-                    style={[
-                      styles.verticalChannelName,
-                      selectedChannel === 'ALL' && styles.verticalChannelNameActive,
-                    ]}
-                  >
-                    All Channels
-                  </Text>
+                  <View style={styles.verticalChannelLeft}>
+                    <Text
+                      style={[
+                        styles.verticalChannelName,
+                        selectedChannel === 'ALL' && styles.verticalChannelNameActive,
+                      ]}
+                    >
+                      All Channels
+                    </Text>
+                    {defaultHome === 'ALL' && (
+                      <View style={styles.defaultHomePill}>
+                        <Text style={styles.defaultHomePillText}>Default</Text>
+                      </View>
+                    )}
+                  </View>
                   {selectedChannel === 'ALL' && (
                     <View style={styles.activeDot} />
                   )}
@@ -882,6 +1003,50 @@ export default function App() {
               </ScrollView>
 
               <View style={styles.verticalChannelFooter}>
+                <View style={styles.defaultHomeSwitcherRow}>
+                  <Text style={styles.defaultHomeLabel}>Start screen</Text>
+                  <View style={styles.defaultHomeSegmented}>
+                    <TouchableOpacity
+                      style={[
+                        styles.defaultHomeSegmentBtn,
+                        defaultHome === 'WATCHLIST' &&
+                          styles.defaultHomeSegmentBtnActive,
+                      ]}
+                      activeOpacity={0.75}
+                      onPress={() => handleChangeDefaultHome('WATCHLIST')}
+                    >
+                      <Text
+                        style={[
+                          styles.defaultHomeSegmentText,
+                          defaultHome === 'WATCHLIST' &&
+                            styles.defaultHomeSegmentTextActive,
+                        ]}
+                      >
+                        Watchlist
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.defaultHomeSegmentBtn,
+                        defaultHome === 'ALL' && styles.defaultHomeSegmentBtnActive,
+                      ]}
+                      activeOpacity={0.75}
+                      onPress={() => handleChangeDefaultHome('ALL')}
+                    >
+                      <Text
+                        style={[
+                          styles.defaultHomeSegmentText,
+                          defaultHome === 'ALL' &&
+                            styles.defaultHomeSegmentTextActive,
+                        ]}
+                      >
+                        All Channels
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
                 <TouchableOpacity
                   style={styles.manageChannelsBottomBtn}
                   activeOpacity={0.7}
@@ -903,12 +1068,36 @@ export default function App() {
           ) : visibleVideos.length === 0 ? (
             <View style={styles.center}>
               <Text style={styles.emptyTitle}>
-                {activeVideo
+                {selectedChannel === 'WATCHLIST'
+                  ? activeVideo
+                    ? 'No other videos in your watchlist.'
+                    : watchedCount > 0
+                    ? 'All watchlist videos watched.'
+                    : 'Your watchlist is empty.'
+                  : activeVideo
                   ? 'No other videos in this view.'
                   : watchedCount > 0
                   ? 'All caught up.'
                   : 'No videos.'}
               </Text>
+
+              {selectedChannel === 'WATCHLIST' &&
+                !activeVideo &&
+                watchedCount === 0 && (
+                  <>
+                    <Text style={styles.emptySubHint}>
+                      Tap the bookmark icon on any video to save it here.
+                    </Text>
+                    <TouchableOpacity
+                      style={styles.loadMoreBtn}
+                      activeOpacity={0.75}
+                      onPress={() => setSelectedChannel('ALL')}
+                    >
+                      <Text style={styles.loadMoreBtnText}>Browse All Channels</Text>
+                    </TouchableOpacity>
+                  </>
+                )}
+
               {canLoadMore && (
                 <TouchableOpacity
                   style={styles.loadMoreBtn}
@@ -936,7 +1125,9 @@ export default function App() {
                     Show {watchedCount} watched
                   </Text>
                 </TouchableOpacity>
-              ) : !activeVideo && !canLoadMore ? (
+              ) : !activeVideo &&
+                !canLoadMore &&
+                selectedChannel !== 'WATCHLIST' ? (
                 <TouchableOpacity
                   style={styles.subtleActionBtn}
                   activeOpacity={0.7}
@@ -1001,6 +1192,7 @@ export default function App() {
                     : 0;
                 const isWatched = Boolean(entry?.watched);
                 const hasResume = !isWatched && (entry?.position ?? 0) >= 10;
+                const isBookmarked = watchlistIds.has(item.videoId);
 
                 return (
                   <TouchableOpacity
@@ -1014,7 +1206,7 @@ export default function App() {
                       </Text>
 
                       <Text style={styles.videoMeta} numberOfLines={1}>
-                        {selectedChannel === 'ALL' ? `${item.channelName} · ` : ''}
+                        {showChannelNameOnCard ? `${item.channelName} · ` : ''}
                         {formatVideoDate(item)}
                         {hasResume ? (
                           <Text style={styles.resumeText}>
@@ -1034,18 +1226,36 @@ export default function App() {
 
                     <Image source={{ uri: item.thumbnail }} style={styles.thumbnail} />
 
-                    <TouchableOpacity
-                      style={styles.watchToggleBtn}
-                      activeOpacity={0.6}
-                      hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
-                      onPress={() => handleToggleWatched(item.videoId, item)}
-                    >
-                      <Feather
-                        name={isWatched ? 'rotate-ccw' : 'check'}
-                        size={16}
-                        color={isWatched ? '#737373' : '#525252'}
-                      />
-                    </TouchableOpacity>
+                    <View style={styles.cardRightActions}>
+                      <TouchableOpacity
+                        style={[
+                          styles.cardIconBtn,
+                          isBookmarked && styles.cardIconBtnBookmarked,
+                        ]}
+                        activeOpacity={0.6}
+                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                        onPress={() => handleToggleWatchlist(item)}
+                      >
+                        <Feather
+                          name="bookmark"
+                          size={15}
+                          color={isBookmarked ? '#EAEAEA' : '#525252'}
+                        />
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={styles.cardIconBtn}
+                        activeOpacity={0.6}
+                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 10 }}
+                        onPress={() => handleToggleWatched(item.videoId, item)}
+                      >
+                        <Feather
+                          name={isWatched ? 'rotate-ccw' : 'check'}
+                          size={16}
+                          color={isWatched ? '#737373' : '#525252'}
+                        />
+                      </TouchableOpacity>
+                    </View>
                   </TouchableOpacity>
                 );
               }}
@@ -1140,6 +1350,7 @@ export default function App() {
             renderItem={({ item }) => {
               const entry = watchHistory[item.videoId];
               const isWatched = Boolean(entry?.watched);
+              const isBookmarked = watchlistIds.has(item.videoId);
               const pos = entry?.position ?? 0;
               const dur = entry?.duration ?? 0;
               const progressPct =
@@ -1188,18 +1399,36 @@ export default function App() {
                     style={styles.searchVideoThumb}
                   />
 
-                  <TouchableOpacity
-                    style={styles.watchToggleBtn}
-                    activeOpacity={0.6}
-                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
-                    onPress={() => handleToggleWatched(item.videoId, item)}
-                  >
-                    <Feather
-                      name={isWatched ? 'rotate-ccw' : 'check'}
-                      size={16}
-                      color={isWatched ? '#737373' : '#525252'}
-                    />
-                  </TouchableOpacity>
+                  <View style={styles.cardRightActions}>
+                    <TouchableOpacity
+                      style={[
+                        styles.cardIconBtn,
+                        isBookmarked && styles.cardIconBtnBookmarked,
+                      ]}
+                      activeOpacity={0.6}
+                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                      onPress={() => handleToggleWatchlist(item)}
+                    >
+                      <Feather
+                        name="bookmark"
+                        size={15}
+                        color={isBookmarked ? '#EAEAEA' : '#525252'}
+                      />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.cardIconBtn}
+                      activeOpacity={0.6}
+                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 10 }}
+                      onPress={() => handleToggleWatched(item.videoId, item)}
+                    >
+                      <Feather
+                        name={isWatched ? 'rotate-ccw' : 'check'}
+                        size={16}
+                        color={isWatched ? '#737373' : '#525252'}
+                      />
+                    </TouchableOpacity>
+                  </View>
                 </TouchableOpacity>
               );
             }}
@@ -1329,26 +1558,44 @@ export default function App() {
                   No matching videos in your channels.
                 </Text>
               }
-              renderItem={({ item }) => (
-                <TouchableOpacity
-                  style={styles.searchVideoRow}
-                  activeOpacity={0.75}
-                  onPress={() => openVideo(item)}
-                >
-                  <Image
-                    source={{ uri: item.thumbnail }}
-                    style={styles.searchVideoThumb}
-                  />
-                  <View style={styles.searchVideoMeta}>
-                    <Text style={styles.searchVideoTitle} numberOfLines={2}>
-                      {item.title}
-                    </Text>
-                    <Text style={styles.searchVideoSub}>
-                      {item.channelName} · {formatVideoDate(item)}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
-              )}
+              renderItem={({ item }) => {
+                const isBookmarked = watchlistIds.has(item.videoId);
+                return (
+                  <TouchableOpacity
+                    style={styles.searchVideoRow}
+                    activeOpacity={0.75}
+                    onPress={() => openVideo(item)}
+                  >
+                    <Image
+                      source={{ uri: item.thumbnail }}
+                      style={styles.searchVideoThumb}
+                    />
+                    <View style={styles.searchVideoMeta}>
+                      <Text style={styles.searchVideoTitle} numberOfLines={2}>
+                        {item.title}
+                      </Text>
+                      <Text style={styles.searchVideoSub}>
+                        {item.channelName} · {formatVideoDate(item)}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[
+                        styles.cardIconBtn,
+                        isBookmarked && styles.cardIconBtnBookmarked,
+                      ]}
+                      activeOpacity={0.6}
+                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                      onPress={() => handleToggleWatchlist(item)}
+                    >
+                      <Feather
+                        name="bookmark"
+                        size={15}
+                        color={isBookmarked ? '#EAEAEA' : '#525252'}
+                      />
+                    </TouchableOpacity>
+                  </TouchableOpacity>
+                );
+              }}
             />
           ) : previewChannel ? (
             <View style={{ flex: 1 }}>
@@ -1400,26 +1647,44 @@ export default function App() {
                       No videos found for this channel.
                     </Text>
                   }
-                  renderItem={({ item }) => (
-                    <TouchableOpacity
-                      style={styles.searchVideoRow}
-                      activeOpacity={0.75}
-                      onPress={() => openVideo(item)}
-                    >
-                      <Image
-                        source={{ uri: item.thumbnail }}
-                        style={styles.searchVideoThumb}
-                      />
-                      <View style={styles.searchVideoMeta}>
-                        <Text style={styles.searchVideoTitle} numberOfLines={2}>
-                          {item.title}
-                        </Text>
-                        <Text style={styles.searchVideoSub}>
-                          {formatVideoDate(item)}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-                  )}
+                  renderItem={({ item }) => {
+                    const isBookmarked = watchlistIds.has(item.videoId);
+                    return (
+                      <TouchableOpacity
+                        style={styles.searchVideoRow}
+                        activeOpacity={0.75}
+                        onPress={() => openVideo(item)}
+                      >
+                        <Image
+                          source={{ uri: item.thumbnail }}
+                          style={styles.searchVideoThumb}
+                        />
+                        <View style={styles.searchVideoMeta}>
+                          <Text style={styles.searchVideoTitle} numberOfLines={2}>
+                            {item.title}
+                          </Text>
+                          <Text style={styles.searchVideoSub}>
+                            {formatVideoDate(item)}
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          style={[
+                            styles.cardIconBtn,
+                            isBookmarked && styles.cardIconBtnBookmarked,
+                          ]}
+                          activeOpacity={0.6}
+                          hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                          onPress={() => handleToggleWatchlist(item)}
+                        >
+                          <Feather
+                            name="bookmark"
+                            size={15}
+                            color={isBookmarked ? '#EAEAEA' : '#525252'}
+                          />
+                        </TouchableOpacity>
+                      </TouchableOpacity>
+                    );
+                  }}
                 />
               )}
             </View>
@@ -1737,14 +2002,22 @@ const styles = StyleSheet.create({
     color: '#8E8E8E',
     fontSize: 12,
   },
-  closeIconBtn: {
+  activeRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 1,
+  },
+  nowPlayingActionBtn: {
     width: 28,
     height: 28,
     borderRadius: 14,
     backgroundColor: '#222222',
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 1,
+  },
+  nowPlayingActionBtnActive: {
+    backgroundColor: '#303030',
   },
   fullPageChannelPanel: {
     flex: 1,
@@ -1766,16 +2039,37 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#121212',
   },
-  verticalChannelName: {
+  verticalChannelLeft: {
     flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingRight: 12,
+  },
+  verticalChannelName: {
     color: '#888888',
     fontSize: 17,
     fontWeight: '400',
-    paddingRight: 12,
   },
   verticalChannelNameActive: {
     color: '#FFFFFF',
     fontWeight: '600',
+  },
+  channelCountBadge: {
+    color: '#737373',
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  defaultHomePill: {
+    backgroundColor: '#161616',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  defaultHomePillText: {
+    color: '#888888',
+    fontSize: 11,
+    fontWeight: '500',
   },
   activeDot: {
     width: 6,
@@ -1787,6 +2081,41 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderTopWidth: 1,
     borderTopColor: '#141414',
+    gap: 10,
+  },
+  defaultHomeSwitcherRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  defaultHomeLabel: {
+    color: '#737373',
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  defaultHomeSegmented: {
+    flexDirection: 'row',
+    backgroundColor: '#121212',
+    borderRadius: 8,
+    padding: 2,
+  },
+  defaultHomeSegmentBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  defaultHomeSegmentBtnActive: {
+    backgroundColor: '#242424',
+  },
+  defaultHomeSegmentText: {
+    color: '#737373',
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  defaultHomeSegmentTextActive: {
+    color: '#EAEAEA',
+    fontWeight: '600',
   },
   manageChannelsBottomBtn: {
     flexDirection: 'row',
@@ -1811,7 +2140,15 @@ const styles = StyleSheet.create({
   emptyTitle: {
     color: '#737373',
     fontSize: 15,
-    marginBottom: 12,
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  emptySubHint: {
+    color: '#555555',
+    fontSize: 13,
+    textAlign: 'center',
+    marginBottom: 16,
+    lineHeight: 19,
   },
   subtleActionBtn: {
     paddingHorizontal: 14,
@@ -1864,17 +2201,27 @@ const styles = StyleSheet.create({
     backgroundColor: '#A3A3A3',
   },
   thumbnail: {
-    width: 132,
-    height: 74,
+    width: 126,
+    height: 71,
     borderRadius: 6,
     backgroundColor: '#111111',
     opacity: 0.88,
   },
-  watchToggleBtn: {
-    paddingLeft: 12,
-    paddingVertical: 10,
+  cardRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 8,
+    gap: 2,
+  },
+  cardIconBtn: {
+    width: 28,
+    height: 32,
+    borderRadius: 7,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  cardIconBtnBookmarked: {
+    backgroundColor: '#1A1A1A',
   },
   listFooter: {
     paddingVertical: 20,
@@ -2115,14 +2462,14 @@ const styles = StyleSheet.create({
   searchVideoRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
     paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#161616',
   },
   searchVideoThumb: {
-    width: 120,
-    height: 68,
+    width: 114,
+    height: 64,
     borderRadius: 6,
     backgroundColor: '#141414',
     opacity: 0.88,
