@@ -23,6 +23,19 @@ export interface HistoryVideoMeta extends FeedVideoItem {
 
 export type DefaultHomeView = 'WATCHLIST' | 'ALL';
 
+export interface AppBackupPayload {
+  version: number;
+  exportedAt: string;
+  defaultHome?: DefaultHomeView;
+  channels: Channel[];
+  watchlist: WatchlistVideoItem[];
+  watchHistory: Record<
+    string,
+    { position: number; duration: number; watched?: boolean }
+  >;
+  historyMeta: Record<string, HistoryVideoMeta>;
+}
+
 export interface ChannelSearchResult {
   channelId: string;
   name: string;
@@ -229,6 +242,28 @@ export async function loadHistoryMeta(): Promise<Record<string, HistoryVideoMeta
   return {};
 }
 
+export async function saveHistoryMeta(
+  meta: Record<string, HistoryVideoMeta>
+): Promise<Record<string, HistoryVideoMeta>> {
+  const entries = Object.values(meta);
+  let toStore = meta;
+
+  if (entries.length > 300) {
+    entries.sort((a, b) => b.lastWatchedAt - a.lastWatchedAt);
+    toStore = {};
+    for (const item of entries.slice(0, 300)) {
+      toStore[item.videoId] = item;
+    }
+  }
+
+  try {
+    await AsyncStorage.setItem(HISTORY_META_STORAGE_KEY, JSON.stringify(toStore));
+  } catch {
+    // Ignore storage errors
+  }
+  return toStore;
+}
+
 export async function upsertHistoryMeta(
   video: FeedVideoItem,
   watchedAt: number = Date.now()
@@ -253,20 +288,164 @@ export async function upsertHistoryMeta(
     },
   };
 
-  // Keep the 300 most recent history metadata entries
-  const entries = Object.values(updated);
-  if (entries.length > 300) {
-    entries.sort((a, b) => b.lastWatchedAt - a.lastWatchedAt);
-    const trimmed: Record<string, HistoryVideoMeta> = {};
-    for (const item of entries.slice(0, 300)) {
-      trimmed[item.videoId] = item;
-    }
-    await AsyncStorage.setItem(HISTORY_META_STORAGE_KEY, JSON.stringify(trimmed));
-    return trimmed;
+  return saveHistoryMeta(updated);
+}
+
+export function createBackupJson(params: {
+  defaultHome: DefaultHomeView;
+  channels: Channel[];
+  watchlist: WatchlistVideoItem[];
+  watchHistory: Record<
+    string,
+    { position: number; duration: number; watched?: boolean }
+  >;
+  historyMeta: Record<string, HistoryVideoMeta>;
+}): string {
+  const payload: AppBackupPayload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    defaultHome: params.defaultHome,
+    channels: params.channels.map((c) => ({
+      name: c.name,
+      channelId: c.channelId,
+    })),
+    watchlist: params.watchlist,
+    watchHistory: params.watchHistory,
+    historyMeta: params.historyMeta,
+  };
+  return JSON.stringify(payload);
+}
+
+export function parseBackupJson(rawInput: string): AppBackupPayload {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error('Please paste a backup code first.');
   }
 
-  await AsyncStorage.setItem(HISTORY_META_STORAGE_KEY, JSON.stringify(updated));
-  return updated;
+  let parsed: any;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error('Invalid backup format. Make sure the full JSON was pasted.');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid backup structure.');
+  }
+
+  const hasKnownSection =
+    Array.isArray(parsed.channels) ||
+    Array.isArray(parsed.watchlist) ||
+    (parsed.watchHistory && typeof parsed.watchHistory === 'object') ||
+    (parsed.historyMeta && typeof parsed.historyMeta === 'object');
+
+  if (!hasKnownSection) {
+    throw new Error('Backup does not contain any channel, watchlist, or history data.');
+  }
+
+  const channels: Channel[] = Array.isArray(parsed.channels)
+    ? parsed.channels
+        .filter(
+          (c: any) =>
+            c &&
+            typeof c.name === 'string' &&
+            typeof c.channelId === 'string' &&
+            c.channelId.startsWith('UC')
+        )
+        .map((c: any) => ({ name: c.name.trim(), channelId: c.channelId.trim() }))
+    : [];
+
+  const watchlist: WatchlistVideoItem[] = Array.isArray(parsed.watchlist)
+    ? parsed.watchlist
+        .filter(
+          (v: any) =>
+            v &&
+            typeof v.videoId === 'string' &&
+            v.videoId.trim().length > 0 &&
+            typeof v.title === 'string'
+        )
+        .map((v: any) => ({
+          videoId: v.videoId.trim(),
+          title: v.title,
+          channelName: typeof v.channelName === 'string' ? v.channelName : '',
+          channelId: typeof v.channelId === 'string' ? v.channelId : undefined,
+          published: typeof v.published === 'string' ? v.published : '',
+          publishedText:
+            typeof v.publishedText === 'string' ? v.publishedText : undefined,
+          thumbnail:
+            typeof v.thumbnail === 'string' && v.thumbnail
+              ? v.thumbnail
+              : `https://i.ytimg.com/vi/${v.videoId.trim()}/hqdefault.jpg`,
+          addedAt: typeof v.addedAt === 'number' ? v.addedAt : Date.now(),
+        }))
+    : [];
+
+  const watchHistory: Record<
+    string,
+    { position: number; duration: number; watched?: boolean }
+  > = {};
+  if (
+    parsed.watchHistory &&
+    typeof parsed.watchHistory === 'object' &&
+    !Array.isArray(parsed.watchHistory)
+  ) {
+    for (const [videoId, entry] of Object.entries<any>(parsed.watchHistory)) {
+      if (!videoId || !entry || typeof entry !== 'object') continue;
+      watchHistory[videoId] = {
+        position: Number(entry.position) || 0,
+        duration: Number(entry.duration) || 0,
+        watched: Boolean(entry.watched),
+      };
+    }
+  }
+
+  const historyMeta: Record<string, HistoryVideoMeta> = {};
+  if (
+    parsed.historyMeta &&
+    typeof parsed.historyMeta === 'object' &&
+    !Array.isArray(parsed.historyMeta)
+  ) {
+    for (const [videoId, meta] of Object.entries<any>(parsed.historyMeta)) {
+      if (!videoId || !meta || typeof meta !== 'object') continue;
+      historyMeta[videoId] = {
+        videoId,
+        title: typeof meta.title === 'string' ? meta.title : videoId,
+        channelName:
+          typeof meta.channelName === 'string' ? meta.channelName : '',
+        channelId:
+          typeof meta.channelId === 'string' ? meta.channelId : undefined,
+        published: typeof meta.published === 'string' ? meta.published : '',
+        publishedText:
+          typeof meta.publishedText === 'string'
+            ? meta.publishedText
+            : undefined,
+        thumbnail:
+          typeof meta.thumbnail === 'string' && meta.thumbnail
+            ? meta.thumbnail
+            : `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        lastWatchedAt:
+          typeof meta.lastWatchedAt === 'number' ? meta.lastWatchedAt : 0,
+      };
+    }
+  }
+
+  const defaultHome: DefaultHomeView | undefined =
+    parsed.defaultHome === 'WATCHLIST' || parsed.defaultHome === 'ALL'
+      ? parsed.defaultHome
+      : undefined;
+
+  return {
+    version: Number(parsed.version) || 1,
+    exportedAt:
+      typeof parsed.exportedAt === 'string'
+        ? parsed.exportedAt
+        : new Date().toISOString(),
+    defaultHome,
+    channels,
+    watchlist,
+    watchHistory,
+    historyMeta,
+  };
 }
 
 function extractText(node: any): string {
@@ -419,7 +598,7 @@ export async function fetchChannelVideosPage(
   const html = await response.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
   );
   if (!initialData) {
     throw new Error('Could not parse channel data');
@@ -687,7 +866,7 @@ export async function searchYouTubeChannels(
   const html = await res.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
   );
   if (!initialData) return [];
 
