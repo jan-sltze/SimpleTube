@@ -27,11 +27,14 @@ import {
   fetchMoreChannelVideos,
   fetchVideosForChannel,
   FeedVideoItem,
+  HistoryVideoMeta,
   loadChannels,
+  loadHistoryMeta,
   resetDefaultChannels,
   resolveChannelFromInput,
   saveChannels,
   searchYouTubeChannels,
+  upsertHistoryMeta,
 } from './src/channelStorage';
 import {
   formatTimestamp,
@@ -53,9 +56,11 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [selectedChannel, setSelectedChannel] = useState<string>('ALL');
+  const [browsingChannel, setBrowsingChannel] = useState<Channel | null>(null);
   const [channelListExpanded, setChannelListExpanded] = useState(false);
   const [showWatched, setShowWatched] = useState(false);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryMap>({});
+  const [historyMeta, setHistoryMeta] = useState<Record<string, HistoryVideoMeta>>({});
 
   // Single-channel extended feed state (~30 videos + pagination)
   const [channelVideos, setChannelVideos] = useState<FeedVideoItem[]>([]);
@@ -68,6 +73,10 @@ export default function App() {
   const [activeVideo, setActiveVideo] = useState<FeedVideoItem | null>(null);
   const [initialStartSec, setInitialStartSec] = useState<number>(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
+
+  // Watch History modal
+  const [historyModalVisible, setHistoryModalVisible] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<'ALL' | 'IN_PROGRESS' | 'WATCHED'>('ALL');
 
   // Channel management modal
   const [manageModalVisible, setManageModalVisible] = useState(false);
@@ -99,13 +108,15 @@ export default function App() {
     [channels]
   );
 
-  const selectedChannelObj = useMemo(
-    () =>
-      selectedChannel === 'ALL'
-        ? null
-        : channels.find((c) => c.name === selectedChannel) ?? null,
-    [channels, selectedChannel]
-  );
+  const selectedChannelObj = useMemo(() => {
+    if (selectedChannel === 'ALL') return null;
+    const saved = channels.find((c) => c.name === selectedChannel);
+    if (saved) return saved;
+    if (browsingChannel && browsingChannel.name === selectedChannel) {
+      return browsingChannel;
+    }
+    return null;
+  }, [channels, selectedChannel, browsingChannel]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -127,6 +138,7 @@ export default function App() {
       setChannelsLoaded(true);
     });
     loadWatchHistory().then(setWatchHistory);
+    loadHistoryMeta().then(setHistoryMeta);
   }, []);
 
   const fetchVideos = useCallback(async (targetChannels: Channel[]) => {
@@ -172,7 +184,6 @@ export default function App() {
       setChannelVideos(page.videos);
       setChannelContinuation(page.continuation);
     } catch {
-      // Fallback handled automatically by using RSS videos for this channel
       setChannelVideos([]);
       setChannelContinuation(null);
     } finally {
@@ -203,6 +214,11 @@ export default function App() {
         selectedChannelObj,
         channelContinuation
       );
+      if (nextPage.videos.length === 0) {
+        setLoadMoreError('No additional videos returned.');
+        setChannelContinuation(null);
+        return;
+      }
       setChannelVideos((prev) => {
         const seen = new Set(prev.map((v) => v.videoId));
         const uniqueNew = nextPage.videos.filter((v) => !seen.has(v.videoId));
@@ -219,6 +235,7 @@ export default function App() {
   const onRefresh = () => {
     setRefreshing(true);
     loadWatchHistory().then(setWatchHistory);
+    loadHistoryMeta().then(setHistoryMeta);
     if (selectedChannelObj) {
       loadSingleChannelPage(selectedChannelObj);
     } else {
@@ -246,6 +263,16 @@ export default function App() {
     }
   };
 
+  const handleSubscribeBrowsingChannel = async () => {
+    if (!browsingChannel) return;
+    const exists = channels.some((c) => c.channelId === browsingChannel.channelId);
+    if (!exists) {
+      const next = await saveChannels([...channels, browsingChannel]);
+      setChannels(next);
+    }
+    setBrowsingChannel(null);
+  };
+
   const handleToggleChannelFromSearch = async (item: ChannelSearchResult) => {
     const exists = channels.some((c) => c.channelId === item.channelId);
     if (exists) {
@@ -262,6 +289,9 @@ export default function App() {
         { name: item.name, channelId: item.channelId },
       ]);
       setChannels(next);
+      if (browsingChannel?.channelId === item.channelId) {
+        setBrowsingChannel(null);
+      }
     }
   };
 
@@ -279,6 +309,7 @@ export default function App() {
     setChannelError(null);
     const restored = await resetDefaultChannels();
     setChannels(restored);
+    setBrowsingChannel(null);
     setSelectedChannel('ALL');
   };
 
@@ -332,14 +363,50 @@ export default function App() {
   };
 
   const openVideo = (video: FeedVideoItem) => {
+    setChannelListExpanded(false);
+    setSearchModalVisible(false);
+    setHistoryModalVisible(false);
+
+    upsertHistoryMeta(video).then(setHistoryMeta);
+
+    if (activeVideo?.videoId === video.videoId) {
+      return;
+    }
+
     const entry = watchHistory[video.videoId];
     const startAt = entry && !entry.watched && entry.position >= 10 ? entry.position : 0;
     setInitialStartSec(startAt);
     setPlaybackRate(1);
     lastSavedRef.current = 0;
-    setChannelListExpanded(false);
-    setSearchModalVisible(false);
     setActiveVideo(video);
+  };
+
+  const handleJumpToActiveChannel = () => {
+    if (!activeVideo) return;
+    setChannelListExpanded(false);
+
+    const matchedById = activeVideo.channelId
+      ? channels.find((c) => c.channelId === activeVideo.channelId)
+      : undefined;
+    const matchedByName = channels.find(
+      (c) => c.name.toLowerCase() === activeVideo.channelName.toLowerCase()
+    );
+    const matched = matchedById ?? matchedByName;
+
+    if (matched) {
+      setBrowsingChannel(null);
+      setSelectedChannel(matched.name);
+      return;
+    }
+
+    if (activeVideo.channelId) {
+      const tempChannel: Channel = {
+        name: activeVideo.channelName,
+        channelId: activeVideo.channelId,
+      };
+      setBrowsingChannel(tempChannel);
+      setSelectedChannel(tempChannel.name);
+    }
   };
 
   const handlePlayerMessage = async (event: WebViewMessageEvent) => {
@@ -353,6 +420,8 @@ export default function App() {
           lastSavedRef.current = pos;
           const updated = await saveWatchProgress(activeVideo.videoId, pos, dur);
           setWatchHistory(updated);
+          const updatedMeta = await upsertHistoryMeta(activeVideo);
+          setHistoryMeta(updatedMeta);
         }
       }
     } catch {
@@ -397,9 +466,22 @@ export default function App() {
     `);
   };
 
-  const handleToggleWatched = async (videoId: string) => {
+  const handleToggleWatched = async (videoId: string, videoItem?: FeedVideoItem) => {
     const updated = await toggleWatchedState(videoId);
     setWatchHistory(updated);
+
+    const knownItem =
+      videoItem ??
+      historyMeta[videoId] ??
+      videos.find((v) => v.videoId === videoId) ??
+      channelVideos.find((v) => v.videoId === videoId) ??
+      previewVideos.find((v) => v.videoId === videoId) ??
+      (activeVideo?.videoId === videoId ? activeVideo : undefined);
+
+    if (knownItem && updated[videoId]?.watched) {
+      const updatedMeta = await upsertHistoryMeta(knownItem);
+      setHistoryMeta(updatedMeta);
+    }
   };
 
   const playerHtml = useMemo(() => {
@@ -486,6 +568,56 @@ export default function App() {
     return baseList.filter((v) => v.videoId !== activeVideo.videoId);
   }, [channelScopeVideos, showWatched, watchHistory, activeVideo]);
 
+  const historyItems = useMemo(() => {
+    const feedLookup = new Map<string, FeedVideoItem>();
+    for (const v of videos) feedLookup.set(v.videoId, v);
+    for (const v of channelVideos) feedLookup.set(v.videoId, v);
+    if (activeVideo) feedLookup.set(activeVideo.videoId, activeVideo);
+
+    const ids = new Set<string>([
+      ...Object.keys(historyMeta),
+      ...Object.keys(watchHistory).filter(
+        (id) => Boolean(watchHistory[id]?.watched) || (watchHistory[id]?.position ?? 0) >= 5
+      ),
+    ]);
+
+    const combined: HistoryVideoMeta[] = [];
+    for (const videoId of ids) {
+      const meta = historyMeta[videoId];
+      const fallback = feedLookup.get(videoId);
+      const entry = watchHistory[videoId];
+      if (!meta && !fallback) continue;
+      if (!entry && !meta) continue;
+
+      combined.push({
+        videoId,
+        title: meta?.title || fallback?.title || videoId,
+        channelName: meta?.channelName || fallback?.channelName || '',
+        channelId: meta?.channelId ?? fallback?.channelId,
+        published: meta?.published || fallback?.published || '',
+        publishedText: meta?.publishedText ?? fallback?.publishedText,
+        thumbnail:
+          meta?.thumbnail ||
+          fallback?.thumbnail ||
+          `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        lastWatchedAt: meta?.lastWatchedAt ?? 0,
+      });
+    }
+
+    combined.sort((a, b) => b.lastWatchedAt - a.lastWatchedAt);
+
+    if (historyFilter === 'IN_PROGRESS') {
+      return combined.filter((item) => {
+        const entry = watchHistory[item.videoId];
+        return Boolean(entry && !entry.watched && entry.position >= 5);
+      });
+    }
+    if (historyFilter === 'WATCHED') {
+      return combined.filter((item) => Boolean(watchHistory[item.videoId]?.watched));
+    }
+    return combined;
+  }, [historyMeta, watchHistory, videos, channelVideos, activeVideo, historyFilter]);
+
   const localMatchingVideos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return videos.slice(0, 25);
@@ -515,6 +647,14 @@ export default function App() {
   const canLoadMore =
     Boolean(selectedChannelObj) && Boolean(channelContinuation?.token);
 
+  const canJumpToActiveChannel = useMemo(() => {
+    if (!activeVideo) return false;
+    if (activeVideo.channelId) return true;
+    return channels.some(
+      (c) => c.name.toLowerCase() === activeVideo.channelName.toLowerCase()
+    );
+  }, [activeVideo, channels]);
+
   return (
     <SafeAreaView style={[styles.container, isFullscreen && styles.containerFullscreen]}>
       <StatusBar hidden={isFullscreen} barStyle="light-content" backgroundColor="#000000" />
@@ -536,19 +676,45 @@ export default function App() {
             />
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.searchIconBtn}
-            activeOpacity={0.7}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            onPress={() => {
-              setChannelListExpanded(false);
-              setSearchError(null);
-              setPreviewChannel(null);
-              setSearchModalVisible(true);
-            }}
-          >
-            <Feather name="search" size={19} color="#A3A3A3" />
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            {browsingChannel &&
+              selectedChannel === browsingChannel.name &&
+              !channels.some((c) => c.channelId === browsingChannel.channelId) && (
+                <TouchableOpacity
+                  style={styles.headerAddChannelBtn}
+                  activeOpacity={0.75}
+                  onPress={handleSubscribeBrowsingChannel}
+                >
+                  <Text style={styles.headerAddChannelBtnText}>+ Add</Text>
+                </TouchableOpacity>
+              )}
+
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              onPress={() => {
+                setChannelListExpanded(false);
+                setHistoryModalVisible(true);
+              }}
+            >
+              <Feather name="clock" size={18} color="#A3A3A3" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              onPress={() => {
+                setChannelListExpanded(false);
+                setSearchError(null);
+                setPreviewChannel(null);
+                setSearchModalVisible(true);
+              }}
+            >
+              <Feather name="search" size={19} color="#A3A3A3" />
+            </TouchableOpacity>
+          </View>
         </View>
       )}
 
@@ -608,12 +774,39 @@ export default function App() {
                   <Text style={styles.activeTitle} numberOfLines={2}>
                     {activeVideo.title}
                   </Text>
-                  <Text style={styles.activeSub}>
-                    {activeVideo.channelName}
-                    {watchHistory[activeVideo.videoId]?.position > 0
-                      ? ` · ${formatTimestamp(watchHistory[activeVideo.videoId].position)}`
-                      : ''}
-                  </Text>
+                  <View style={styles.activeSubRow}>
+                    <TouchableOpacity
+                      style={styles.activeChannelBtn}
+                      activeOpacity={canJumpToActiveChannel ? 0.65 : 1}
+                      disabled={!canJumpToActiveChannel}
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                      onPress={handleJumpToActiveChannel}
+                    >
+                      <Text
+                        style={[
+                          styles.activeChannelText,
+                          canJumpToActiveChannel && styles.activeChannelTextClickable,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {activeVideo.channelName}
+                      </Text>
+                      {canJumpToActiveChannel && (
+                        <Feather
+                          name="chevron-right"
+                          size={13}
+                          color="#B5B5B5"
+                          style={styles.activeChannelChevron}
+                        />
+                      )}
+                    </TouchableOpacity>
+
+                    {watchHistory[activeVideo.videoId]?.position > 0 && (
+                      <Text style={styles.activeSub}>
+                        {` · ${formatTimestamp(watchHistory[activeVideo.videoId].position)}`}
+                      </Text>
+                    )}
+                  </View>
                 </View>
                 <TouchableOpacity
                   style={styles.closeIconBtn}
@@ -642,6 +835,7 @@ export default function App() {
                   style={styles.verticalChannelItem}
                   activeOpacity={0.65}
                   onPress={() => {
+                    setBrowsingChannel(null);
                     setSelectedChannel('ALL');
                     setChannelListExpanded(false);
                   }}
@@ -667,6 +861,7 @@ export default function App() {
                       style={styles.verticalChannelItem}
                       activeOpacity={0.65}
                       onPress={() => {
+                        setBrowsingChannel(null);
                         setSelectedChannel(ch.name);
                         setChannelListExpanded(false);
                       }}
@@ -843,7 +1038,7 @@ export default function App() {
                       style={styles.watchToggleBtn}
                       activeOpacity={0.6}
                       hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
-                      onPress={() => handleToggleWatched(item.videoId)}
+                      onPress={() => handleToggleWatched(item.videoId, item)}
                     >
                       <Feather
                         name={isWatched ? 'rotate-ccw' : 'check'}
@@ -858,6 +1053,159 @@ export default function App() {
           )}
         </>
       )}
+
+      {/* Watch History Modal */}
+      <Modal
+        visible={historyModalVisible}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setHistoryModalVisible(false)}
+      >
+        <SafeAreaView style={styles.modalContainer}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>History</Text>
+            <TouchableOpacity
+              activeOpacity={0.7}
+              onPress={() => setHistoryModalVisible(false)}
+            >
+              <Text style={styles.modalDoneText}>Done</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.historyFilterBar}>
+            <TouchableOpacity
+              style={[
+                styles.searchTabBtn,
+                historyFilter === 'ALL' && styles.searchTabBtnActive,
+              ]}
+              activeOpacity={0.8}
+              onPress={() => setHistoryFilter('ALL')}
+            >
+              <Text
+                style={[
+                  styles.searchTabText,
+                  historyFilter === 'ALL' && styles.searchTabTextActive,
+                ]}
+              >
+                All
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.searchTabBtn,
+                historyFilter === 'IN_PROGRESS' && styles.searchTabBtnActive,
+              ]}
+              activeOpacity={0.8}
+              onPress={() => setHistoryFilter('IN_PROGRESS')}
+            >
+              <Text
+                style={[
+                  styles.searchTabText,
+                  historyFilter === 'IN_PROGRESS' && styles.searchTabTextActive,
+                ]}
+              >
+                In Progress
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.searchTabBtn,
+                historyFilter === 'WATCHED' && styles.searchTabBtnActive,
+              ]}
+              activeOpacity={0.8}
+              onPress={() => setHistoryFilter('WATCHED')}
+            >
+              <Text
+                style={[
+                  styles.searchTabText,
+                  historyFilter === 'WATCHED' && styles.searchTabTextActive,
+                ]}
+              >
+                Watched
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <FlatList
+            data={historyItems}
+            keyExtractor={(item) => item.videoId}
+            contentContainerStyle={styles.historyListContent}
+            ListEmptyComponent={
+              <Text style={styles.emptySearchHint}>
+                No videos in your watch history yet.
+              </Text>
+            }
+            renderItem={({ item }) => {
+              const entry = watchHistory[item.videoId];
+              const isWatched = Boolean(entry?.watched);
+              const pos = entry?.position ?? 0;
+              const dur = entry?.duration ?? 0;
+              const progressPct =
+                dur > 0 ? Math.min(100, Math.round((pos / dur) * 100)) : 0;
+
+              let statusText = '';
+              if (isWatched) {
+                statusText = 'Watched';
+              } else if (pos > 0 && dur > 0) {
+                statusText = `${formatTimestamp(pos)} / ${formatTimestamp(dur)}`;
+              } else if (pos > 0) {
+                statusText = formatTimestamp(pos);
+              }
+
+              return (
+                <TouchableOpacity
+                  style={styles.historyRow}
+                  activeOpacity={0.75}
+                  onPress={() => openVideo(item)}
+                >
+                  <View style={styles.cardTextCol}>
+                    <Text style={styles.historyVideoTitle} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+
+                    <Text style={styles.videoMeta} numberOfLines={1}>
+                      {item.channelName}
+                      {statusText ? (
+                        <Text style={!isWatched ? styles.resumeText : undefined}>
+                          {` · ${statusText}`}
+                        </Text>
+                      ) : null}
+                    </Text>
+
+                    {progressPct > 0 && !isWatched && (
+                      <View style={styles.progressTrack}>
+                        <View
+                          style={[styles.progressFill, { width: `${progressPct}%` }]}
+                        />
+                      </View>
+                    )}
+                  </View>
+
+                  <Image
+                    source={{ uri: item.thumbnail }}
+                    style={styles.searchVideoThumb}
+                  />
+
+                  <TouchableOpacity
+                    style={styles.watchToggleBtn}
+                    activeOpacity={0.6}
+                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
+                    onPress={() => handleToggleWatched(item.videoId, item)}
+                  >
+                    <Feather
+                      name={isWatched ? 'rotate-ccw' : 'check'}
+                      size={16}
+                      color={isWatched ? '#737373' : '#525252'}
+                    />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              );
+            }}
+          />
+        </SafeAreaView>
+      </Modal>
 
       {/* Optional Search Modal */}
       <Modal
@@ -1269,7 +1617,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingRight: 16,
+    paddingRight: 12,
   },
   headerTitle: {
     color: '#EAEAEA',
@@ -1277,7 +1625,23 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: -0.3,
   },
-  searchIconBtn: {
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  headerAddChannelBtn: {
+    backgroundColor: '#1A1A1A',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  headerAddChannelBtnText: {
+    color: '#EAEAEA',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  headerIconBtn: {
     padding: 4,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1346,10 +1710,32 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     lineHeight: 21,
   },
+  activeSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 5,
+    flexWrap: 'wrap',
+  },
+  activeChannelBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+  },
+  activeChannelText: {
+    color: '#8E8E8E',
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  activeChannelTextClickable: {
+    color: '#C2C2C2',
+  },
+  activeChannelChevron: {
+    marginLeft: 2,
+    marginTop: 1,
+  },
   activeSub: {
     color: '#8E8E8E',
     fontSize: 12,
-    marginTop: 4,
   },
   closeIconBtn: {
     width: 28,
@@ -1530,6 +1916,31 @@ const styles = StyleSheet.create({
     color: '#EAEAEA',
     fontSize: 15,
     fontWeight: '500',
+  },
+  historyFilterBar: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#181818',
+  },
+  historyListContent: {
+    paddingHorizontal: 18,
+    paddingBottom: 24,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#161616',
+  },
+  historyVideoTitle: {
+    color: '#EAEAEA',
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 19,
   },
   addSection: {
     padding: 18,
