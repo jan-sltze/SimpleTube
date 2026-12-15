@@ -13,6 +13,10 @@ export interface FeedVideoItem {
   thumbnail: string;
 }
 
+export interface HistoryVideoMeta extends FeedVideoItem {
+  lastWatchedAt: number;
+}
+
 export interface ChannelSearchResult {
   channelId: string;
   name: string;
@@ -34,6 +38,7 @@ export interface ChannelPageResult {
 }
 
 const DEFAULT_STORAGE_KEY = 'simpletube_channels_v1';
+const HISTORY_META_STORAGE_KEY = 'simpletube_history_meta_v1';
 let resolvedStorageKey: string | null = null;
 
 const DESKTOP_UA =
@@ -82,7 +87,9 @@ export async function loadChannels(): Promise<Channel[]> {
     const allKeys = await AsyncStorage.getAllKeys();
     const candidateKeys = [
       DEFAULT_STORAGE_KEY,
-      ...allKeys.filter((k) => !k.toLowerCase().includes('watch')),
+      ...allKeys.filter(
+        (k) => !k.toLowerCase().includes('watch') && k !== HISTORY_META_STORAGE_KEY
+      ),
     ];
 
     for (const key of candidateKeys) {
@@ -116,6 +123,60 @@ export async function saveChannels(channels: Channel[]): Promise<Channel[]> {
 export async function resetDefaultChannels(): Promise<Channel[]> {
   const defaults = getDefaultChannels();
   return saveChannels(defaults);
+}
+
+export async function loadHistoryMeta(): Promise<Record<string, HistoryVideoMeta>> {
+  try {
+    const raw = await AsyncStorage.getItem(HISTORY_META_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, HistoryVideoMeta>;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {};
+}
+
+export async function upsertHistoryMeta(
+  video: FeedVideoItem,
+  watchedAt: number = Date.now()
+): Promise<Record<string, HistoryVideoMeta>> {
+  const current = await loadHistoryMeta();
+  const prev = current[video.videoId];
+
+  const updated: Record<string, HistoryVideoMeta> = {
+    ...current,
+    [video.videoId]: {
+      videoId: video.videoId,
+      title: video.title || prev?.title || video.videoId,
+      channelName: video.channelName || prev?.channelName || '',
+      channelId: video.channelId ?? prev?.channelId,
+      published: video.published || prev?.published || '',
+      publishedText: video.publishedText ?? prev?.publishedText,
+      thumbnail:
+        video.thumbnail ||
+        prev?.thumbnail ||
+        `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`,
+      lastWatchedAt: watchedAt,
+    },
+  };
+
+  // Keep the 300 most recent history metadata entries
+  const entries = Object.values(updated);
+  if (entries.length > 300) {
+    entries.sort((a, b) => b.lastWatchedAt - a.lastWatchedAt);
+    const trimmed: Record<string, HistoryVideoMeta> = {};
+    for (const item of entries.slice(0, 300)) {
+      trimmed[item.videoId] = item;
+    }
+    await AsyncStorage.setItem(HISTORY_META_STORAGE_KEY, JSON.stringify(trimmed));
+    return trimmed;
+  }
+
+  await AsyncStorage.setItem(HISTORY_META_STORAGE_KEY, JSON.stringify(updated));
+  return updated;
 }
 
 function extractText(node: any): string {
@@ -257,7 +318,7 @@ export async function fetchChannelVideosPage(
   const html = await response.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
   );
   if (!initialData) {
     throw new Error('Could not parse channel data');
@@ -512,7 +573,7 @@ export async function searchYouTubeChannels(
   const html = await res.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
   );
   if (!initialData) return [];
 
