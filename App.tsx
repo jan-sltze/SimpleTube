@@ -387,9 +387,12 @@ export default function App() {
   );
 
   const visibleVideos = useMemo(() => {
-    if (showWatched) return channelScopeVideos;
-    return channelScopeVideos.filter((v) => !watchHistory[v.videoId]?.watched);
-  }, [channelScopeVideos, showWatched, watchHistory]);
+    const baseList = showWatched
+      ? channelScopeVideos
+      : channelScopeVideos.filter((v) => !watchHistory[v.videoId]?.watched);
+    if (!activeVideo) return baseList;
+    return baseList.filter((v) => v.videoId !== activeVideo.videoId);
+  }, [channelScopeVideos, showWatched, watchHistory, activeVideo]);
 
   const localMatchingVideos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -469,7 +472,7 @@ export default function App() {
           </View>
 
           {!isFullscreen && (
-            <>
+            <View style={styles.nowPlayingPanel}>
               <View style={styles.controlsBar}>
                 <TouchableOpacity
                   style={styles.controlBtn}
@@ -519,10 +522,10 @@ export default function App() {
                   hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                   onPress={() => setActiveVideo(null)}
                 >
-                  <Feather name="x" size={17} color="#737373" />
+                  <Feather name="x" size={16} color="#999999" />
                 </TouchableOpacity>
               </View>
-            </>
+            </View>
           )}
         </View>
       )}
@@ -606,7 +609,11 @@ export default function App() {
           ) : visibleVideos.length === 0 ? (
             <View style={styles.center}>
               <Text style={styles.emptyTitle}>
-                {watchedCount > 0 ? 'All caught up.' : 'No videos.'}
+                {activeVideo
+                  ? 'No other videos in this view.'
+                  : watchedCount > 0
+                  ? 'All caught up.'
+                  : 'No videos.'}
               </Text>
               {watchedCount > 0 ? (
                 <TouchableOpacity
@@ -618,7 +625,7 @@ export default function App() {
                     Show {watchedCount} watched
                   </Text>
                 </TouchableOpacity>
-              ) : (
+              ) : !activeVideo ? (
                 <TouchableOpacity
                   style={styles.subtleActionBtn}
                   activeOpacity={0.7}
@@ -626,7 +633,7 @@ export default function App() {
                 >
                   <Text style={styles.subtleActionBtnText}>Reload</Text>
                 </TouchableOpacity>
-              )}
+              ) : null}
             </View>
           ) : (
             <FlatList
@@ -1143,13 +1150,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   playerSection: {
-    backgroundColor: '#000000',
+    backgroundColor: '#141414',
     borderBottomWidth: 1,
-    borderBottomColor: '#161616',
+    borderBottomColor: '#262626',
+    marginBottom: 6,
   },
   playerSectionFullscreen: {
     flex: 1,
+    backgroundColor: '#000000',
     borderBottomWidth: 0,
+    marginBottom: 0,
   },
   webViewWrapper: {
     width: '100%',
@@ -1164,13 +1174,16 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#000000',
   },
+  nowPlayingPanel: {
+    backgroundColor: '#141414',
+  },
   controlsBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-around',
     paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#111111',
+    borderBottomColor: '#1F1F1F',
   },
   controlBtn: {
     paddingVertical: 4,
@@ -1179,7 +1192,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   controlText: {
-    color: '#A3A3A3',
+    color: '#B5B5B5',
     fontSize: 13,
     fontWeight: '500',
   },
@@ -1188,27 +1201,31 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     justifyContent: 'space-between',
     paddingHorizontal: 18,
-    paddingVertical: 12,
+    paddingVertical: 13,
     gap: 12,
   },
   activeMetaText: {
     flex: 1,
   },
   activeTitle: {
-    color: '#EAEAEA',
+    color: '#F2F2F2',
     fontSize: 15,
-    fontWeight: '500',
+    fontWeight: '600',
     lineHeight: 21,
   },
   activeSub: {
-    color: '#737373',
+    color: '#8E8E8E',
     fontSize: 12,
     marginTop: 4,
   },
   closeIconBtn: {
-    padding: 4,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#222222',
     alignItems: 'center',
     justifyContent: 'center',
+    marginTop: 1,
   },
   fullPageChannelPanel: {
     flex: 1,
