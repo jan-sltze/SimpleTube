@@ -21,7 +21,10 @@ import { Feather } from '@expo/vector-icons';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { Channel } from './src/channels';
 import {
+  ChannelContinuationState,
   ChannelSearchResult,
+  fetchChannelVideosPage,
+  fetchMoreChannelVideos,
   fetchVideosForChannel,
   FeedVideoItem,
   loadChannels,
@@ -53,6 +56,13 @@ export default function App() {
   const [channelListExpanded, setChannelListExpanded] = useState(false);
   const [showWatched, setShowWatched] = useState(false);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryMap>({});
+
+  // Single-channel extended feed state (~30 videos + pagination)
+  const [channelVideos, setChannelVideos] = useState<FeedVideoItem[]>([]);
+  const [channelContinuation, setChannelContinuation] =
+    useState<ChannelContinuationState | null>(null);
+  const [loadingChannelPage, setLoadingChannelPage] = useState(false);
+  const [loadingMoreVideos, setLoadingMoreVideos] = useState(false);
 
   const [activeVideo, setActiveVideo] = useState<FeedVideoItem | null>(null);
   const [initialStartSec, setInitialStartSec] = useState<number>(0);
@@ -86,6 +96,14 @@ export default function App() {
         a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
       ),
     [channels]
+  );
+
+  const selectedChannelObj = useMemo(
+    () =>
+      selectedChannel === 'ALL'
+        ? null
+        : channels.find((c) => c.name === selectedChannel) ?? null,
+    [channels, selectedChannel]
   );
 
   useEffect(() => {
@@ -143,10 +161,65 @@ export default function App() {
     fetchVideos(channels);
   }, [channels, channelsLoaded, fetchVideos]);
 
+  const loadSingleChannelPage = useCallback(async (channel: Channel) => {
+    setLoadingChannelPage(true);
+    setChannelVideos([]);
+    setChannelContinuation(null);
+    try {
+      const page = await fetchChannelVideosPage(channel);
+      setChannelVideos(page.videos);
+      setChannelContinuation(page.continuation);
+    } catch {
+      // Fallback handled automatically by using RSS videos for this channel
+      setChannelVideos([]);
+      setChannelContinuation(null);
+    } finally {
+      setLoadingChannelPage(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!selectedChannelObj) {
+      setChannelVideos([]);
+      setChannelContinuation(null);
+      setLoadingChannelPage(false);
+      return;
+    }
+    loadSingleChannelPage(selectedChannelObj);
+  }, [selectedChannelObj, loadSingleChannelPage]);
+
+  const handleLoadMoreVideos = async () => {
+    if (!selectedChannelObj || !channelContinuation?.token || loadingMoreVideos) {
+      return;
+    }
+    setLoadingMoreVideos(true);
+    try {
+      const nextPage = await fetchMoreChannelVideos(
+        selectedChannelObj,
+        channelContinuation
+      );
+      setChannelVideos((prev) => {
+        const seen = new Set(prev.map((v) => v.videoId));
+        const uniqueNew = nextPage.videos.filter((v) => !seen.has(v.videoId));
+        return [...prev, ...uniqueNew];
+      });
+      setChannelContinuation(nextPage.continuation);
+    } catch {
+      // Keep existing list intact
+    } finally {
+      setLoadingMoreVideos(false);
+    }
+  };
+
   const onRefresh = () => {
     setRefreshing(true);
     loadWatchHistory().then(setWatchHistory);
-    fetchVideos(channels);
+    if (selectedChannelObj) {
+      loadSingleChannelPage(selectedChannelObj);
+    } else {
+      fetchVideos(channels);
+    }
   };
 
   const handleAddChannel = async () => {
@@ -230,11 +303,25 @@ export default function App() {
     setPreviewVideos([]);
     setLoadingPreviewVideos(true);
     try {
-      const list = await fetchVideosForChannel({
+      const page = await fetchChannelVideosPage({
         name: item.name,
         channelId: item.channelId,
       });
-      setPreviewVideos(list);
+      if (page.videos.length > 0) {
+        setPreviewVideos(page.videos);
+      } else {
+        const rssList = await fetchVideosForChannel({
+          name: item.name,
+          channelId: item.channelId,
+        });
+        setPreviewVideos(rssList);
+      }
+    } catch {
+      const rssList = await fetchVideosForChannel({
+        name: item.name,
+        channelId: item.channelId,
+      });
+      setPreviewVideos(rssList);
     } finally {
       setLoadingPreviewVideos(false);
     }
@@ -378,8 +465,9 @@ export default function App() {
 
   const channelScopeVideos = useMemo(() => {
     if (selectedChannel === 'ALL') return videos;
+    if (channelVideos.length > 0) return channelVideos;
     return videos.filter((v) => v.channelName === selectedChannel);
-  }, [videos, selectedChannel]);
+  }, [videos, selectedChannel, channelVideos]);
 
   const watchedCount = useMemo(
     () => channelScopeVideos.filter((v) => Boolean(watchHistory[v.videoId]?.watched)).length,
@@ -404,8 +492,9 @@ export default function App() {
     );
   }, [videos, searchQuery]);
 
-  const formatDate = (iso: string) => {
-    const d = new Date(iso);
+  const formatVideoDate = (item: FeedVideoItem) => {
+    if (item.publishedText) return item.publishedText;
+    const d = new Date(item.published);
     if (Number.isNaN(d.getTime())) return '';
     return d.toLocaleDateString('en-US', {
       month: 'short',
@@ -415,6 +504,12 @@ export default function App() {
 
   const activeHeaderLabel =
     selectedChannel === 'ALL' ? 'All Channels' : selectedChannel;
+
+  const isFeedLoading =
+    selectedChannel === 'ALL' ? loading : loadingChannelPage;
+
+  const canLoadMore =
+    Boolean(selectedChannelObj) && Boolean(channelContinuation?.token);
 
   return (
     <SafeAreaView style={[styles.container, isFullscreen && styles.containerFullscreen]}>
@@ -602,7 +697,7 @@ export default function App() {
                 </TouchableOpacity>
               </View>
             </View>
-          ) : loading ? (
+          ) : isFeedLoading ? (
             <View style={styles.center}>
               <ActivityIndicator size="small" color="#737373" />
             </View>
@@ -615,6 +710,20 @@ export default function App() {
                   ? 'All caught up.'
                   : 'No videos.'}
               </Text>
+              {canLoadMore && (
+                <TouchableOpacity
+                  style={styles.loadMoreBtn}
+                  activeOpacity={0.7}
+                  onPress={handleLoadMoreVideos}
+                  disabled={loadingMoreVideos}
+                >
+                  {loadingMoreVideos ? (
+                    <ActivityIndicator size="small" color="#EAEAEA" />
+                  ) : (
+                    <Text style={styles.loadMoreBtnText}>Load more</Text>
+                  )}
+                </TouchableOpacity>
+              )}
               {watchedCount > 0 ? (
                 <TouchableOpacity
                   style={styles.subtleActionBtn}
@@ -625,7 +734,7 @@ export default function App() {
                     Show {watchedCount} watched
                   </Text>
                 </TouchableOpacity>
-              ) : !activeVideo ? (
+              ) : !activeVideo && !canLoadMore ? (
                 <TouchableOpacity
                   style={styles.subtleActionBtn}
                   activeOpacity={0.7}
@@ -647,8 +756,23 @@ export default function App() {
                 />
               }
               ListFooterComponent={
-                watchedCount > 0 ? (
-                  <View style={styles.listFooter}>
+                <View style={styles.listFooter}>
+                  {canLoadMore && (
+                    <TouchableOpacity
+                      style={styles.loadMoreBtn}
+                      activeOpacity={0.7}
+                      onPress={handleLoadMoreVideos}
+                      disabled={loadingMoreVideos}
+                    >
+                      {loadingMoreVideos ? (
+                        <ActivityIndicator size="small" color="#EAEAEA" />
+                      ) : (
+                        <Text style={styles.loadMoreBtnText}>Load more</Text>
+                      )}
+                    </TouchableOpacity>
+                  )}
+
+                  {watchedCount > 0 && (
                     <TouchableOpacity
                       style={styles.subtleActionBtn}
                       activeOpacity={0.7}
@@ -660,10 +784,8 @@ export default function App() {
                           : `Show ${watchedCount} watched`}
                       </Text>
                     </TouchableOpacity>
-                  </View>
-                ) : (
-                  <View style={{ height: 24 }} />
-                )
+                  )}
+                </View>
               }
               renderItem={({ item }) => {
                 const entry = watchHistory[item.videoId];
@@ -687,7 +809,7 @@ export default function App() {
 
                       <Text style={styles.videoMeta} numberOfLines={1}>
                         {selectedChannel === 'ALL' ? `${item.channelName} · ` : ''}
-                        {formatDate(item.published)}
+                        {formatVideoDate(item)}
                         {hasResume ? (
                           <Text style={styles.resumeText}>
                             {` · Resume ${formatTimestamp(entry!.position)}`}
@@ -863,7 +985,7 @@ export default function App() {
                       {item.title}
                     </Text>
                     <Text style={styles.searchVideoSub}>
-                      {item.channelName} · {formatDate(item.published)}
+                      {item.channelName} · {formatVideoDate(item)}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -934,7 +1056,7 @@ export default function App() {
                           {item.title}
                         </Text>
                         <Text style={styles.searchVideoSub}>
-                          {formatDate(item.published)}
+                          {formatVideoDate(item)}
                         </Text>
                       </View>
                     </TouchableOpacity>
@@ -1360,6 +1482,20 @@ const styles = StyleSheet.create({
   listFooter: {
     paddingVertical: 20,
     alignItems: 'center',
+    gap: 8,
+  },
+  loadMoreBtn: {
+    backgroundColor: '#141414',
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 10,
+    minWidth: 112,
+    alignItems: 'center',
+  },
+  loadMoreBtnText: {
+    color: '#EAEAEA',
+    fontSize: 13,
+    fontWeight: '500',
   },
   modalContainer: {
     flex: 1,
