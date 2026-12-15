@@ -693,7 +693,7 @@ export default function App() {
       <!DOCTYPE html>
       <html>
         <head>
-          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
           <meta name="referrer" content="strict-origin-when-cross-origin">
           <style>
             * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -936,69 +936,71 @@ export default function App() {
     selectedChannel === 'ALL' || selectedChannel === 'WATCHLIST';
 
   return (
-    <SafeAreaView style={[styles.container, isFullscreen && styles.containerFullscreen]}>
+    <View style={[styles.container, isFullscreen && styles.containerFullscreen]}>
       <StatusBar hidden={isFullscreen} barStyle="light-content" backgroundColor="#000000" />
 
       {!isFullscreen && (
-        <View style={styles.header}>
-          <TouchableOpacity
-            style={styles.headerTitleBtn}
-            activeOpacity={0.7}
-            onPress={handleToggleChannelMenu}
-          >
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {activeHeaderLabel}
-            </Text>
-            <Feather
-              name={channelListExpanded ? 'chevron-up' : 'chevron-down'}
-              size={17}
-              color="#737373"
-            />
-          </TouchableOpacity>
-
-          <View style={styles.headerActions}>
-            {browsingChannel &&
-              selectedChannel === browsingChannel.name &&
-              !channels.some((c) => c.channelId === browsingChannel.channelId) && (
-                <TouchableOpacity
-                  style={styles.headerAddChannelBtn}
-                  activeOpacity={0.75}
-                  onPress={handleSubscribeBrowsingChannel}
-                >
-                  <Text style={styles.headerAddChannelBtnText}>+ Add</Text>
-                </TouchableOpacity>
-              )}
-
+        <SafeAreaView style={styles.topSafeArea}>
+          <View style={styles.header}>
             <TouchableOpacity
-              style={styles.headerIconBtn}
+              style={styles.headerTitleBtn}
               activeOpacity={0.7}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              onPress={() => {
-                setChannelListExpanded(false);
-                setHistoryModalVisible(true);
-              }}
+              onPress={handleToggleChannelMenu}
             >
-              <Feather name="clock" size={18} color="#A3A3A3" />
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {activeHeaderLabel}
+              </Text>
+              <Feather
+                name={channelListExpanded ? 'chevron-up' : 'chevron-down'}
+                size={17}
+                color="#737373"
+              />
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.headerIconBtn}
-              activeOpacity={0.7}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              onPress={() => {
-                setChannelListExpanded(false);
-                setSearchError(null);
-                setPreviewChannel(null);
-                setSearchModalVisible(true);
-              }}
-            >
-              <Feather name="search" size={19} color="#A3A3A3" />
-            </TouchableOpacity>
+            <View style={styles.headerActions}>
+              {browsingChannel &&
+                selectedChannel === browsingChannel.name &&
+                !channels.some((c) => c.channelId === browsingChannel.channelId) && (
+                  <TouchableOpacity
+                    style={styles.headerAddChannelBtn}
+                    activeOpacity={0.75}
+                    onPress={handleSubscribeBrowsingChannel}
+                  >
+                    <Text style={styles.headerAddChannelBtnText}>+ Add</Text>
+                  </TouchableOpacity>
+                )}
+
+              <TouchableOpacity
+                style={styles.headerIconBtn}
+                activeOpacity={0.7}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                onPress={() => {
+                  setChannelListExpanded(false);
+                  setHistoryModalVisible(true);
+                }}
+              >
+                <Feather name="clock" size={18} color="#A3A3A3" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.headerIconBtn}
+                activeOpacity={0.7}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                onPress={() => {
+                  setChannelListExpanded(false);
+                  setSearchError(null);
+                  setPreviewChannel(null);
+                  setSearchModalVisible(true);
+                }}
+              >
+                <Feather name="search" size={19} color="#A3A3A3" />
+              </TouchableOpacity>
+            </View>
           </View>
-        </View>
+        </SafeAreaView>
       )}
 
-      {/* Persistent WebView Player (kept mounted for instant playback via loadVideoById) */}
+      {/* Persistent WebView Player (edge-to-edge in landscape without SafeArea margins) */}
       <View
         pointerEvents={showPlayer ? 'auto' : 'none'}
         style={[
@@ -1021,6 +1023,10 @@ export default function App() {
             allowsFullscreenVideo
             allowsPictureInPictureMediaPlayback={false}
             mediaPlaybackRequiresUserAction={false}
+            contentInsetAdjustmentBehavior="never"
+            automaticallyAdjustContentInsets={false}
+            scrollEnabled={false}
+            bounces={false}
             onLoadEnd={() => {
               if (activeVideoRef.current) {
                 sendLoadCommandToPlayer(
@@ -1135,7 +1141,7 @@ export default function App() {
       </View>
 
       {!isFullscreen && (
-        <>
+        <SafeAreaView style={styles.bottomSafeArea}>
           {channelListExpanded ? (
             <View style={styles.fullPageChannelPanel}>
               <ScrollView
@@ -1491,7 +1497,7 @@ export default function App() {
               }}
             />
           )}
-        </>
+        </SafeAreaView>
       )}
 
       {/* Export / Import Backup Modal */}
@@ -2187,7 +2193,7 @@ export default function App() {
           />
         </SafeAreaView>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -2195,11 +2201,18 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#000000',
-    paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0,
   },
   containerFullscreen: {
+    flex: 1,
     backgroundColor: '#000000',
-    paddingTop: 0,
+  },
+  topSafeArea: {
+    backgroundColor: '#000000',
+    paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0,
+  },
+  bottomSafeArea: {
+    flex: 1,
+    backgroundColor: '#000000',
   },
   header: {
     flexDirection: 'row',
@@ -2260,6 +2273,8 @@ const styles = StyleSheet.create({
   },
   playerSectionFullscreen: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     backgroundColor: '#000000',
     borderBottomWidth: 0,
     marginBottom: 0,
@@ -2271,6 +2286,8 @@ const styles = StyleSheet.create({
   },
   webViewWrapperFullscreen: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     aspectRatio: undefined,
   },
   webView: {
