@@ -17,7 +17,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Feather } from '@expo/vector-icons';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { Channel } from './src/channels';
 import {
@@ -427,9 +427,9 @@ export default function App() {
             <Text style={styles.headerTitle} numberOfLines={1}>
               {activeHeaderLabel}
             </Text>
-            <Ionicons
+            <Feather
               name={channelListExpanded ? 'chevron-up' : 'chevron-down'}
-              size={16}
+              size={17}
               color="#737373"
             />
           </TouchableOpacity>
@@ -445,7 +445,7 @@ export default function App() {
               setSearchModalVisible(true);
             }}
           >
-            <Ionicons name="search" size={19} color="#A3A3A3" />
+            <Feather name="search" size={19} color="#A3A3A3" />
           </TouchableOpacity>
         </View>
       )}
@@ -519,7 +519,7 @@ export default function App() {
                   hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                   onPress={() => setActiveVideo(null)}
                 >
-                  <Ionicons name="close" size={18} color="#737373" />
+                  <Feather name="x" size={17} color="#737373" />
                 </TouchableOpacity>
               </View>
             </>
@@ -594,7 +594,7 @@ export default function App() {
                     setManageModalVisible(true);
                   }}
                 >
-                  <Ionicons name="add" size={18} color="#EAEAEA" />
+                  <Feather name="plus" size={16} color="#EAEAEA" />
                   <Text style={styles.manageChannelsBottomBtnText}>Channels</Text>
                 </TouchableOpacity>
               </View>
@@ -705,9 +705,9 @@ export default function App() {
                       hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
                       onPress={() => handleToggleWatched(item.videoId)}
                     >
-                      <Ionicons
-                        name={isWatched ? 'arrow-undo-outline' : 'checkmark'}
-                        size={17}
+                      <Feather
+                        name={isWatched ? 'rotate-ccw' : 'check'}
+                        size={16}
                         color={isWatched ? '#737373' : '#525252'}
                       />
                     </TouchableOpacity>
@@ -765,7 +765,7 @@ export default function App() {
                     setSearchError(null);
                   }}
                 >
-                  <Ionicons name="close" size={14} color="#888" />
+                  <Feather name="x" size={14} color="#888" />
                 </TouchableOpacity>
               )}
               <TouchableOpacity
@@ -1165,461 +1165,3 @@ const styles = StyleSheet.create({
     backgroundColor: '#000000',
   },
   controlsBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-around',
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#111111',
-  },
-  controlBtn: {
-    paddingVertical: 4,
-    paddingHorizontal: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  controlText: {
-    color: '#A3A3A3',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  activeMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 12,
-    gap: 12,
-  },
-  activeMetaText: {
-    flex: 1,
-  },
-  activeTitle: {
-    color: '#EAEAEA',
-    fontSize: 15,
-    fontWeight: '500',
-    lineHeight: 21,
-  },
-  activeSub: {
-    color: '#737373',
-    fontSize: 12,
-    marginTop: 4,
-  },
-  closeIconBtn: {
-    padding: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fullPageChannelPanel: {
-    flex: 1,
-    backgroundColor: '#000000',
-    paddingHorizontal: 18,
-  },
-  verticalChannelScroll: {
-    flex: 1,
-  },
-  verticalChannelScrollContent: {
-    paddingTop: 8,
-    paddingBottom: 16,
-  },
-  verticalChannelItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 15,
-    borderBottomWidth: 1,
-    borderBottomColor: '#121212',
-  },
-  verticalChannelName: {
-    flex: 1,
-    color: '#888888',
-    fontSize: 17,
-    fontWeight: '400',
-    paddingRight: 12,
-  },
-  verticalChannelNameActive: {
-    color: '#FFFFFF',
-    fontWeight: '600',
-  },
-  activeDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#FFFFFF',
-  },
-  verticalChannelFooter: {
-    paddingVertical: 14,
-    borderTopWidth: 1,
-    borderTopColor: '#141414',
-  },
-  manageChannelsBottomBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 12,
-    borderRadius: 10,
-    backgroundColor: '#121212',
-  },
-  manageChannelsBottomBtnText: {
-    color: '#EAEAEA',
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  center: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 24,
-  },
-  emptyTitle: {
-    color: '#737373',
-    fontSize: 15,
-    marginBottom: 12,
-  },
-  subtleActionBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-  },
-  subtleActionBtnText: {
-    color: '#888888',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: '#121212',
-  },
-  cardWatched: {
-    opacity: 0.45,
-  },
-  cardTextCol: {
-    flex: 1,
-    paddingRight: 14,
-  },
-  videoTitle: {
-    color: '#EAEAEA',
-    fontSize: 15,
-    fontWeight: '500',
-    lineHeight: 21,
-  },
-  videoMeta: {
-    color: '#737373',
-    fontSize: 12,
-    marginTop: 5,
-  },
-  resumeText: {
-    color: '#B5B5B5',
-  },
-  progressTrack: {
-    marginTop: 8,
-    height: 2,
-    width: '65%',
-    backgroundColor: '#1C1C1C',
-    borderRadius: 1,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: '#A3A3A3',
-  },
-  thumbnail: {
-    width: 96,
-    height: 54,
-    borderRadius: 6,
-    backgroundColor: '#111111',
-    opacity: 0.82,
-  },
-  watchToggleBtn: {
-    paddingLeft: 12,
-    paddingVertical: 8,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  listFooter: {
-    paddingVertical: 20,
-    alignItems: 'center',
-  },
-  modalContainer: {
-    flex: 1,
-    backgroundColor: '#0A0A0A',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 15,
-    borderBottomWidth: 1,
-    borderBottomColor: '#181818',
-  },
-  modalTitle: {
-    color: '#EAEAEA',
-    fontSize: 17,
-    fontWeight: '600',
-  },
-  modalDoneText: {
-    color: '#EAEAEA',
-    fontSize: 15,
-    fontWeight: '500',
-  },
-  addSection: {
-    padding: 18,
-    borderBottomWidth: 1,
-    borderBottomColor: '#181818',
-  },
-  inputRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  input: {
-    flex: 1,
-    backgroundColor: '#141414',
-    color: '#EAEAEA',
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 14,
-  },
-  clearInputBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: '#1C1C1C',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  addBtn: {
-    backgroundColor: '#EAEAEA',
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-    minWidth: 70,
-  },
-  addBtnDisabled: {
-    opacity: 0.35,
-  },
-  addBtnText: {
-    color: '#000000',
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  searchTabsRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 12,
-  },
-  searchTabBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: '#141414',
-    alignItems: 'center',
-  },
-  searchTabBtnActive: {
-    backgroundColor: '#EAEAEA',
-  },
-  searchTabText: {
-    color: '#888888',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  searchTabTextActive: {
-    color: '#000000',
-    fontWeight: '600',
-  },
-  emptySearchHint: {
-    color: '#666666',
-    fontSize: 14,
-    textAlign: 'center',
-    marginTop: 32,
-    lineHeight: 20,
-    paddingHorizontal: 16,
-  },
-  channelResultRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#161616',
-    gap: 8,
-  },
-  channelResultMain: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  channelAvatar: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#181818',
-  },
-  channelAvatarFallback: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#1A1A1A',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  channelAvatarInitial: {
-    color: '#EAEAEA',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  channelResultActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  videosPreviewBtn: {
-    backgroundColor: '#181818',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  videosPreviewBtnText: {
-    color: '#CCCCCC',
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  subscribeBtn: {
-    backgroundColor: '#EAEAEA',
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  subscribeBtnAdded: {
-    backgroundColor: '#1C1C1C',
-  },
-  subscribeBtnText: {
-    color: '#000000',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  subscribeBtnTextAdded: {
-    color: '#888888',
-  },
-  previewBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    backgroundColor: '#101010',
-    borderBottomWidth: 1,
-    borderBottomColor: '#181818',
-    gap: 10,
-  },
-  backBtn: {
-    paddingVertical: 4,
-    paddingRight: 8,
-  },
-  backBtnText: {
-    color: '#A3A3A3',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  previewChannelTitle: {
-    flex: 1,
-    color: '#EAEAEA',
-    fontSize: 15,
-    fontWeight: '600',
-    textAlign: 'center',
-  },
-  searchVideoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#161616',
-  },
-  searchVideoThumb: {
-    width: 96,
-    height: 54,
-    borderRadius: 6,
-    backgroundColor: '#141414',
-    opacity: 0.85,
-  },
-  searchVideoMeta: {
-    flex: 1,
-  },
-  searchVideoTitle: {
-    color: '#EAEAEA',
-    fontSize: 14,
-    fontWeight: '500',
-    lineHeight: 19,
-  },
-  searchVideoSub: {
-    color: '#737373',
-    fontSize: 12,
-    marginTop: 4,
-  },
-  inputHint: {
-    color: '#666666',
-    fontSize: 12,
-    marginTop: 8,
-  },
-  errorText: {
-    color: '#D47272',
-    fontSize: 13,
-    marginTop: 8,
-  },
-  channelList: {
-    padding: 18,
-  },
-  channelRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 13,
-    borderBottomWidth: 1,
-    borderBottomColor: '#161616',
-  },
-  channelInfo: {
-    flex: 1,
-    paddingRight: 8,
-  },
-  channelRowName: {
-    color: '#EAEAEA',
-    fontSize: 15,
-    fontWeight: '500',
-  },
-  channelRowId: {
-    color: '#666666',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  removeBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  removeBtnText: {
-    color: '#A3A3A3',
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  resetBtn: {
-    marginTop: 24,
-    paddingVertical: 12,
-    alignItems: 'center',
-    borderRadius: 10,
-    backgroundColor: '#141414',
-  },
-  resetBtnText: {
-    color: '#888888',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-});
