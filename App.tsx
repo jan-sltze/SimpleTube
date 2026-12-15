@@ -4,7 +4,6 @@ import {
   AppState,
   FlatList,
   Image,
-  Linking,
   Modal,
   Platform,
   RefreshControl,
@@ -52,6 +51,7 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [selectedChannel, setSelectedChannel] = useState<string>('ALL');
   const [channelListExpanded, setChannelListExpanded] = useState(false);
+  const [showWatched, setShowWatched] = useState(false);
   const [watchHistory, setWatchHistory] = useState<WatchHistoryMap>({});
 
   const [activeVideo, setActiveVideo] = useState<FeedVideoItem | null>(null);
@@ -376,18 +376,20 @@ export default function App() {
     `;
   }, [activeVideo, initialStartSec]);
 
-  const videoCountByChannel = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const v of videos) {
-      counts[v.channelName] = (counts[v.channelName] ?? 0) + 1;
-    }
-    return counts;
-  }, [videos]);
-
-  const filteredVideos = useMemo(() => {
+  const channelScopeVideos = useMemo(() => {
     if (selectedChannel === 'ALL') return videos;
     return videos.filter((v) => v.channelName === selectedChannel);
   }, [videos, selectedChannel]);
+
+  const watchedCount = useMemo(
+    () => channelScopeVideos.filter((v) => Boolean(watchHistory[v.videoId]?.watched)).length,
+    [channelScopeVideos, watchHistory]
+  );
+
+  const visibleVideos = useMemo(() => {
+    if (showWatched) return channelScopeVideos;
+    return channelScopeVideos.filter((v) => !watchHistory[v.videoId]?.watched);
+  }, [channelScopeVideos, showWatched, watchHistory]);
 
   const localMatchingVideos = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -405,21 +407,37 @@ export default function App() {
     return d.toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
-      year: 'numeric',
     });
   };
 
+  const activeHeaderLabel =
+    selectedChannel === 'ALL' ? 'All Channels' : selectedChannel;
+
   return (
     <SafeAreaView style={[styles.container, isFullscreen && styles.containerFullscreen]}>
-      <StatusBar hidden={isFullscreen} barStyle="light-content" backgroundColor="#0f0f0f" />
+      <StatusBar hidden={isFullscreen} barStyle="light-content" backgroundColor="#000000" />
 
       {!isFullscreen && (
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>SimpleTube</Text>
+          <TouchableOpacity
+            style={styles.headerTitleBtn}
+            activeOpacity={0.7}
+            onPress={() => setChannelListExpanded((prev) => !prev)}
+          >
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {activeHeaderLabel}
+            </Text>
+            <Ionicons
+              name={channelListExpanded ? 'chevron-up' : 'chevron-down'}
+              size={16}
+              color="#737373"
+            />
+          </TouchableOpacity>
+
           <TouchableOpacity
             style={styles.searchIconBtn}
-            activeOpacity={0.75}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            activeOpacity={0.7}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             onPress={() => {
               setChannelListExpanded(false);
               setSearchError(null);
@@ -427,12 +445,12 @@ export default function App() {
               setSearchModalVisible(true);
             }}
           >
-            <Ionicons name="search" size={18} color="#fff" />
+            <Ionicons name="search" size={19} color="#A3A3A3" />
           </TouchableOpacity>
         </View>
       )}
 
-      {activeVideo && (
+      {activeVideo && !channelListExpanded && (
         <View style={[styles.playerSection, isFullscreen && styles.playerSectionFullscreen]}>
           <View style={[styles.webViewWrapper, isFullscreen && styles.webViewWrapperFullscreen]}>
             <WebView
@@ -455,40 +473,31 @@ export default function App() {
               <View style={styles.controlsBar}>
                 <TouchableOpacity
                   style={styles.controlBtn}
-                  activeOpacity={0.75}
+                  activeOpacity={0.65}
                   onPress={() => seekBy(-15)}
                 >
                   <Text style={styles.controlText}>-15s</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.controlBtn}
-                  activeOpacity={0.75}
+                  activeOpacity={0.65}
                   onPress={() => seekBy(15)}
                 >
                   <Text style={styles.controlText}>+15s</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.controlBtn}
-                  activeOpacity={0.75}
+                  activeOpacity={0.65}
                   onPress={cyclePlaybackRate}
                 >
                   <Text style={styles.controlText}>{playbackRate}x</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.controlBtn}
-                  activeOpacity={0.75}
+                  activeOpacity={0.65}
                   onPress={restartVideo}
                 >
                   <Text style={styles.controlText}>Restart</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.controlBtn}
-                  activeOpacity={0.75}
-                  onPress={() =>
-                    Linking.openURL(`https://www.youtube.com/watch?v=${activeVideo.videoId}`)
-                  }
-                >
-                  <Text style={styles.controlText}>YouTube ↗</Text>
                 </TouchableOpacity>
               </View>
 
@@ -500,17 +509,17 @@ export default function App() {
                   <Text style={styles.activeSub}>
                     {activeVideo.channelName}
                     {watchHistory[activeVideo.videoId]?.position > 0
-                      ? ` · At ${formatTimestamp(watchHistory[activeVideo.videoId].position)}`
+                      ? ` · ${formatTimestamp(watchHistory[activeVideo.videoId].position)}`
                       : ''}
                   </Text>
                 </View>
                 <TouchableOpacity
                   style={styles.closeIconBtn}
-                  activeOpacity={0.75}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  activeOpacity={0.65}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                   onPress={() => setActiveVideo(null)}
                 >
-                  <Ionicons name="close" size={16} color="#ddd" />
+                  <Ionicons name="close" size={18} color="#737373" />
                 </TouchableOpacity>
               </View>
             </>
@@ -520,71 +529,16 @@ export default function App() {
 
       {!isFullscreen && (
         <>
-          <View style={styles.filterBar}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <TouchableOpacity
-                style={[
-                  styles.chip,
-                  (selectedChannel === 'ALL' || channelListExpanded) && styles.chipActive,
-                ]}
-                activeOpacity={0.8}
-                onPress={() => setChannelListExpanded((prev) => !prev)}
-              >
-                <Text
-                  style={[
-                    styles.chipText,
-                    (selectedChannel === 'ALL' || channelListExpanded) && styles.chipTextActive,
-                  ]}
-                >
-                  All {channelListExpanded ? '▴' : '▾'}
-                </Text>
-              </TouchableOpacity>
-
-              {sortedChannels.map((ch) => (
-                <TouchableOpacity
-                  key={ch.channelId}
-                  style={[styles.chip, selectedChannel === ch.name && styles.chipActive]}
-                  activeOpacity={0.8}
-                  onPress={() => {
-                    setSelectedChannel(ch.name);
-                    setChannelListExpanded(false);
-                  }}
-                >
-                  <Text
-                    style={[styles.chipText, selectedChannel === ch.name && styles.chipTextActive]}
-                  >
-                    {ch.name}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-
           {channelListExpanded ? (
             <View style={styles.fullPageChannelPanel}>
-              <View style={styles.verticalChannelHeader}>
-                <Text style={styles.verticalChannelHeaderText}>
-                  Channels ({sortedChannels.length})
-                </Text>
-                <TouchableOpacity
-                  onPress={() => setChannelListExpanded(false)}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                >
-                  <Ionicons name="close" size={20} color="#999" />
-                </TouchableOpacity>
-              </View>
-
               <ScrollView
                 style={styles.verticalChannelScroll}
                 contentContainerStyle={styles.verticalChannelScrollContent}
-                showsVerticalScrollIndicator
+                showsVerticalScrollIndicator={false}
               >
                 <TouchableOpacity
-                  style={[
-                    styles.verticalChannelItem,
-                    selectedChannel === 'ALL' && styles.verticalChannelItemActive,
-                  ]}
-                  activeOpacity={0.75}
+                  style={styles.verticalChannelItem}
+                  activeOpacity={0.65}
                   onPress={() => {
                     setSelectedChannel('ALL');
                     setChannelListExpanded(false);
@@ -598,27 +552,18 @@ export default function App() {
                   >
                     All Channels
                   </Text>
-                  <Text
-                    style={[
-                      styles.verticalChannelCount,
-                      selectedChannel === 'ALL' && styles.verticalChannelCountActive,
-                    ]}
-                  >
-                    {videos.length} {selectedChannel === 'ALL' ? '· ✓' : ''}
-                  </Text>
+                  {selectedChannel === 'ALL' && (
+                    <View style={styles.activeDot} />
+                  )}
                 </TouchableOpacity>
 
                 {sortedChannels.map((ch) => {
                   const isSelected = selectedChannel === ch.name;
-                  const count = videoCountByChannel[ch.name] ?? 0;
                   return (
                     <TouchableOpacity
                       key={ch.channelId}
-                      style={[
-                        styles.verticalChannelItem,
-                        isSelected && styles.verticalChannelItemActive,
-                      ]}
-                      activeOpacity={0.75}
+                      style={styles.verticalChannelItem}
+                      activeOpacity={0.65}
                       onPress={() => {
                         setSelectedChannel(ch.name);
                         setChannelListExpanded(false);
@@ -633,14 +578,7 @@ export default function App() {
                       >
                         {ch.name}
                       </Text>
-                      <Text
-                        style={[
-                          styles.verticalChannelCount,
-                          isSelected && styles.verticalChannelCountActive,
-                        ]}
-                      >
-                        {count} {isSelected ? '· ✓' : ''}
-                      </Text>
+                      {isSelected && <View style={styles.activeDot} />}
                     </TouchableOpacity>
                   );
                 })}
@@ -649,39 +587,76 @@ export default function App() {
               <View style={styles.verticalChannelFooter}>
                 <TouchableOpacity
                   style={styles.manageChannelsBottomBtn}
-                  activeOpacity={0.8}
+                  activeOpacity={0.7}
                   onPress={() => {
                     setChannelListExpanded(false);
                     setChannelError(null);
                     setManageModalVisible(true);
                   }}
                 >
-                  <Ionicons name="add" size={18} color="#0f0f0f" />
+                  <Ionicons name="add" size={18} color="#EAEAEA" />
                   <Text style={styles.manageChannelsBottomBtnText}>Channels</Text>
                 </TouchableOpacity>
               </View>
             </View>
           ) : loading ? (
             <View style={styles.center}>
-              <ActivityIndicator size="large" color="#ffffff" />
+              <ActivityIndicator size="small" color="#737373" />
             </View>
-          ) : filteredVideos.length === 0 ? (
+          ) : visibleVideos.length === 0 ? (
             <View style={styles.center}>
-              <Text style={styles.emptyText}>No videos found.</Text>
-              <TouchableOpacity
-                style={styles.emptyBtn}
-                activeOpacity={0.8}
-                onPress={onRefresh}
-              >
-                <Text style={styles.emptyBtnText}>Reload Feed</Text>
-              </TouchableOpacity>
+              <Text style={styles.emptyTitle}>
+                {watchedCount > 0 ? 'All caught up.' : 'No videos.'}
+              </Text>
+              {watchedCount > 0 ? (
+                <TouchableOpacity
+                  style={styles.subtleActionBtn}
+                  activeOpacity={0.7}
+                  onPress={() => setShowWatched(true)}
+                >
+                  <Text style={styles.subtleActionBtnText}>
+                    Show {watchedCount} watched
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  style={styles.subtleActionBtn}
+                  activeOpacity={0.7}
+                  onPress={onRefresh}
+                >
+                  <Text style={styles.subtleActionBtnText}>Reload</Text>
+                </TouchableOpacity>
+              )}
             </View>
           ) : (
             <FlatList
-              data={filteredVideos}
+              data={visibleVideos}
               keyExtractor={(item) => item.videoId}
               refreshControl={
-                <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#fff" />
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={onRefresh}
+                  tintColor="#737373"
+                />
+              }
+              ListFooterComponent={
+                watchedCount > 0 ? (
+                  <View style={styles.listFooter}>
+                    <TouchableOpacity
+                      style={styles.subtleActionBtn}
+                      activeOpacity={0.7}
+                      onPress={() => setShowWatched((prev) => !prev)}
+                    >
+                      <Text style={styles.subtleActionBtnText}>
+                        {showWatched
+                          ? 'Hide watched'
+                          : `Show ${watchedCount} watched`}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <View style={{ height: 24 }} />
+                )
               }
               renderItem={({ item }) => {
                 const entry = watchHistory[item.videoId];
@@ -696,66 +671,46 @@ export default function App() {
                   <TouchableOpacity
                     style={[styles.card, isWatched && styles.cardWatched]}
                     onPress={() => openVideo(item)}
-                    activeOpacity={0.85}
+                    activeOpacity={0.75}
                   >
-                    <View style={styles.thumbWrapper}>
-                      <Image source={{ uri: item.thumbnail }} style={styles.thumbnail} />
+                    <View style={styles.cardTextCol}>
+                      <Text style={styles.videoTitle} numberOfLines={3}>
+                        {item.title}
+                      </Text>
 
-                      {isWatched && (
-                        <View style={[styles.badge, styles.badgeWatched]}>
-                          <Text style={styles.badgeText}>✓ Watched</Text>
-                        </View>
-                      )}
-
-                      {hasResume && (
-                        <View style={[styles.badge, styles.badgeResume]}>
-                          <Text style={styles.badgeText}>
-                            ⏸ Resume at {formatTimestamp(entry!.position)}
+                      <Text style={styles.videoMeta} numberOfLines={1}>
+                        {selectedChannel === 'ALL' ? `${item.channelName} · ` : ''}
+                        {formatDate(item.published)}
+                        {hasResume ? (
+                          <Text style={styles.resumeText}>
+                            {` · Resume ${formatTimestamp(entry!.position)}`}
                           </Text>
-                        </View>
-                      )}
+                        ) : null}
+                      </Text>
 
-                      {progressPct > 0 && (
+                      {progressPct > 0 && !isWatched && (
                         <View style={styles.progressTrack}>
                           <View
-                            style={[
-                              styles.progressFill,
-                              { width: `${isWatched ? 100 : progressPct}%` },
-                            ]}
+                            style={[styles.progressFill, { width: `${progressPct}%` }]}
                           />
                         </View>
                       )}
                     </View>
 
-                    <View style={styles.cardFooter}>
-                      <View style={styles.cardTextCol}>
-                        <Text style={styles.videoTitle} numberOfLines={2}>
-                          {item.title}
-                        </Text>
-                        <Text style={styles.videoMeta}>
-                          {item.channelName} · {formatDate(item.published)}
-                        </Text>
-                      </View>
+                    <Image source={{ uri: item.thumbnail }} style={styles.thumbnail} />
 
-                      <TouchableOpacity
-                        style={[
-                          styles.watchToggleBtn,
-                          isWatched && styles.watchToggleBtnActive,
-                        ]}
-                        activeOpacity={0.75}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                        onPress={() => handleToggleWatched(item.videoId)}
-                      >
-                        <Text
-                          style={[
-                            styles.watchToggleText,
-                            isWatched && styles.watchToggleTextActive,
-                          ]}
-                        >
-                          {isWatched ? '↺' : '✓'}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
+                    <TouchableOpacity
+                      style={styles.watchToggleBtn}
+                      activeOpacity={0.6}
+                      hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
+                      onPress={() => handleToggleWatched(item.videoId)}
+                    >
+                      <Ionicons
+                        name={isWatched ? 'arrow-undo-outline' : 'checkmark'}
+                        size={17}
+                        color={isWatched ? '#737373' : '#525252'}
+                      />
+                    </TouchableOpacity>
                   </TouchableOpacity>
                 );
               }}
@@ -775,8 +730,7 @@ export default function App() {
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>Search</Text>
             <TouchableOpacity
-              style={styles.modalDoneBtn}
-              activeOpacity={0.75}
+              activeOpacity={0.7}
               onPress={() => setSearchModalVisible(false)}
             >
               <Text style={styles.modalDoneText}>Done</Text>
@@ -788,7 +742,7 @@ export default function App() {
               <TextInput
                 style={styles.input}
                 placeholder="Search YouTube channels or your videos..."
-                placeholderTextColor="#777"
+                placeholderTextColor="#555"
                 value={searchQuery}
                 onChangeText={(text) => {
                   setSearchQuery(text);
@@ -803,7 +757,7 @@ export default function App() {
               {searchQuery.length > 0 && (
                 <TouchableOpacity
                   style={styles.clearInputBtn}
-                  activeOpacity={0.75}
+                  activeOpacity={0.7}
                   onPress={() => {
                     setSearchQuery('');
                     setChannelResults([]);
@@ -811,7 +765,7 @@ export default function App() {
                     setSearchError(null);
                   }}
                 >
-                  <Ionicons name="close" size={14} color="#bbb" />
+                  <Ionicons name="close" size={14} color="#888" />
                 </TouchableOpacity>
               )}
               <TouchableOpacity
@@ -824,7 +778,7 @@ export default function App() {
                 disabled={!searchQuery.trim() || searchingChannels}
               >
                 {searchingChannels ? (
-                  <ActivityIndicator size="small" color="#0f0f0f" />
+                  <ActivityIndicator size="small" color="#000" />
                 ) : (
                   <Text style={styles.addBtnText}>Search</Text>
                 )}
@@ -884,33 +838,29 @@ export default function App() {
               contentContainerStyle={styles.channelList}
               ListEmptyComponent={
                 <Text style={styles.emptySearchHint}>
-                  No matching videos in your subscribed channels.
+                  No matching videos in your channels.
                 </Text>
               }
-              renderItem={({ item }) => {
-                const entry = watchHistory[item.videoId];
-                return (
-                  <TouchableOpacity
-                    style={styles.searchVideoRow}
-                    activeOpacity={0.8}
-                    onPress={() => openVideo(item)}
-                  >
-                    <Image
-                      source={{ uri: item.thumbnail }}
-                      style={styles.searchVideoThumb}
-                    />
-                    <View style={styles.searchVideoMeta}>
-                      <Text style={styles.searchVideoTitle} numberOfLines={2}>
-                        {item.title}
-                      </Text>
-                      <Text style={styles.searchVideoSub}>
-                        {item.channelName} · {formatDate(item.published)}
-                        {entry?.watched ? ' · ✓ Watched' : ''}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              }}
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={styles.searchVideoRow}
+                  activeOpacity={0.75}
+                  onPress={() => openVideo(item)}
+                >
+                  <Image
+                    source={{ uri: item.thumbnail }}
+                    style={styles.searchVideoThumb}
+                  />
+                  <View style={styles.searchVideoMeta}>
+                    <Text style={styles.searchVideoTitle} numberOfLines={2}>
+                      {item.title}
+                    </Text>
+                    <Text style={styles.searchVideoSub}>
+                      {item.channelName} · {formatDate(item.published)}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              )}
             />
           ) : previewChannel ? (
             <View style={{ flex: 1 }}>
@@ -942,7 +892,7 @@ export default function App() {
                     ]}
                   >
                     {channels.some((c) => c.channelId === previewChannel.channelId)
-                      ? '✓ Added'
+                      ? 'Added'
                       : '+ Add'}
                   </Text>
                 </TouchableOpacity>
@@ -950,7 +900,7 @@ export default function App() {
 
               {loadingPreviewVideos ? (
                 <View style={styles.center}>
-                  <ActivityIndicator size="large" color="#ffffff" />
+                  <ActivityIndicator size="small" color="#737373" />
                 </View>
               ) : (
                 <FlatList
@@ -965,7 +915,7 @@ export default function App() {
                   renderItem={({ item }) => (
                     <TouchableOpacity
                       style={styles.searchVideoRow}
-                      activeOpacity={0.8}
+                      activeOpacity={0.75}
                       onPress={() => openVideo(item)}
                     >
                       <Image
@@ -993,7 +943,7 @@ export default function App() {
               ListEmptyComponent={
                 !searchingChannels ? (
                   <Text style={styles.emptySearchHint}>
-                    Search by channel name (e.g. "Kurzgesagt", "Arte") to browse their videos or add the channel.
+                    Search by channel name to browse videos or add the channel.
                   </Text>
                 ) : null
               }
@@ -1050,7 +1000,7 @@ export default function App() {
                             isAdded && styles.subscribeBtnTextAdded,
                           ]}
                         >
-                          {isAdded ? '✓ Added' : '+ Add'}
+                          {isAdded ? 'Added' : '+ Add'}
                         </Text>
                       </TouchableOpacity>
                     </View>
@@ -1062,7 +1012,7 @@ export default function App() {
         </SafeAreaView>
       </Modal>
 
-      {/* Manage Subscribed Channels Modal */}
+      {/* Manage Channels Modal */}
       <Modal
         visible={manageModalVisible}
         animationType="slide"
@@ -1071,10 +1021,9 @@ export default function App() {
       >
         <SafeAreaView style={styles.modalContainer}>
           <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Manage Channels</Text>
+            <Text style={styles.modalTitle}>Channels</Text>
             <TouchableOpacity
-              style={styles.modalDoneBtn}
-              activeOpacity={0.75}
+              activeOpacity={0.7}
               onPress={() => setManageModalVisible(false)}
             >
               <Text style={styles.modalDoneText}>Done</Text>
@@ -1086,7 +1035,7 @@ export default function App() {
               <TextInput
                 style={styles.input}
                 placeholder="YouTube link, @handle, or UC ID..."
-                placeholderTextColor="#777"
+                placeholderTextColor="#555"
                 value={channelInput}
                 onChangeText={(text) => {
                   setChannelInput(text);
@@ -1107,7 +1056,7 @@ export default function App() {
                 disabled={!channelInput.trim() || addingChannel}
               >
                 {addingChannel ? (
-                  <ActivityIndicator size="small" color="#0f0f0f" />
+                  <ActivityIndicator size="small" color="#000" />
                 ) : (
                   <Text style={styles.addBtnText}>Add</Text>
                 )}
@@ -1159,52 +1108,53 @@ export default function App() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0f0f0f',
+    backgroundColor: '#000000',
     paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0,
   },
   containerFullscreen: {
-    backgroundColor: '#000',
+    backgroundColor: '#000000',
     paddingTop: 0,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: '#222',
+    borderBottomColor: '#141414',
+  },
+  headerTitleBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingRight: 16,
   },
   headerTitle: {
-    color: '#fff',
-    fontSize: 20,
-    fontWeight: '700',
+    color: '#EAEAEA',
+    fontSize: 19,
+    fontWeight: '600',
     letterSpacing: -0.3,
   },
   searchIconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#1e1e1e',
-    borderWidth: 1,
-    borderColor: '#333',
+    padding: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },
   playerSection: {
-    backgroundColor: '#141414',
+    backgroundColor: '#000000',
     borderBottomWidth: 1,
-    borderBottomColor: '#262626',
+    borderBottomColor: '#161616',
   },
   playerSectionFullscreen: {
     flex: 1,
-    backgroundColor: '#000',
     borderBottomWidth: 0,
   },
   webViewWrapper: {
     width: '100%',
     aspectRatio: 16 / 9,
-    backgroundColor: '#000',
+    backgroundColor: '#000000',
   },
   webViewWrapperFullscreen: {
     flex: 1,
@@ -1212,170 +1162,109 @@ const styles = StyleSheet.create({
   },
   webView: {
     flex: 1,
-    backgroundColor: '#000',
+    backgroundColor: '#000000',
   },
   controlsBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingTop: 10,
+    justifyContent: 'space-around',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#111111',
   },
   controlBtn: {
-    flex: 1,
-    backgroundColor: '#222',
-    borderWidth: 1,
-    borderColor: '#303030',
-    paddingVertical: 8,
-    borderRadius: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
   controlText: {
-    color: '#f2f2f2',
-    fontSize: 12,
-    fontWeight: '600',
+    color: '#A3A3A3',
+    fontSize: 13,
+    fontWeight: '500',
   },
   activeMetaRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    gap: 12,
   },
   activeMetaText: {
     flex: 1,
   },
   activeTitle: {
-    color: '#fff',
+    color: '#EAEAEA',
     fontSize: 15,
-    fontWeight: '600',
-    lineHeight: 20,
+    fontWeight: '500',
+    lineHeight: 21,
   },
   activeSub: {
-    color: '#999',
+    color: '#737373',
     fontSize: 12,
-    marginTop: 3,
+    marginTop: 4,
   },
   closeIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: '#262626',
-    borderWidth: 1,
-    borderColor: '#363636',
+    padding: 4,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  filterBar: {
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1e1e1e',
-  },
-  chip: {
-    backgroundColor: '#1d1d1d',
-    borderWidth: 1,
-    borderColor: '#2c2c2c',
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 18,
-    marginRight: 8,
-  },
-  chipActive: {
-    backgroundColor: '#fff',
-    borderColor: '#fff',
-  },
-  chipText: {
-    color: '#ddd',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  chipTextActive: {
-    color: '#0f0f0f',
-    fontWeight: '700',
-  },
   fullPageChannelPanel: {
     flex: 1,
-    backgroundColor: '#0f0f0f',
-    paddingHorizontal: 12,
-    paddingTop: 12,
-  },
-  verticalChannelHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 4,
-    paddingBottom: 10,
-  },
-  verticalChannelHeaderText: {
-    color: '#888',
-    fontSize: 12,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    backgroundColor: '#000000',
+    paddingHorizontal: 18,
   },
   verticalChannelScroll: {
     flex: 1,
   },
   verticalChannelScrollContent: {
-    paddingBottom: 12,
+    paddingTop: 8,
+    paddingBottom: 16,
   },
   verticalChannelItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 10,
-    backgroundColor: '#1a1a1a',
-    borderWidth: 1,
-    borderColor: '#262626',
-    marginBottom: 8,
-  },
-  verticalChannelItemActive: {
-    backgroundColor: '#fff',
-    borderColor: '#fff',
+    paddingVertical: 15,
+    borderBottomWidth: 1,
+    borderBottomColor: '#121212',
   },
   verticalChannelName: {
     flex: 1,
-    color: '#eee',
-    fontSize: 15,
-    fontWeight: '600',
-    paddingRight: 10,
+    color: '#888888',
+    fontSize: 17,
+    fontWeight: '400',
+    paddingRight: 12,
   },
   verticalChannelNameActive: {
-    color: '#0f0f0f',
-    fontWeight: '700',
-  },
-  verticalChannelCount: {
-    color: '#888',
-    fontSize: 13,
+    color: '#FFFFFF',
     fontWeight: '600',
   },
-  verticalChannelCountActive: {
-    color: '#0f0f0f',
+  activeDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#FFFFFF',
   },
   verticalChannelFooter: {
-    paddingTop: 10,
-    paddingBottom: 14,
+    paddingVertical: 14,
     borderTopWidth: 1,
-    borderTopColor: '#202020',
+    borderTopColor: '#141414',
   },
   manageChannelsBottomBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: '#fff',
     paddingVertical: 12,
-    borderRadius: 12,
+    borderRadius: 10,
+    backgroundColor: '#121212',
   },
   manageChannelsBottomBtnText: {
-    color: '#0f0f0f',
-    fontSize: 15,
-    fontWeight: '700',
+    color: '#EAEAEA',
+    fontSize: 14,
+    fontWeight: '500',
   },
   center: {
     flex: 1,
@@ -1383,151 +1272,105 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 24,
   },
-  emptyText: {
-    color: '#999',
+  emptyTitle: {
+    color: '#737373',
     fontSize: 15,
     marginBottom: 12,
   },
-  emptyBtn: {
-    backgroundColor: '#222',
-    borderWidth: 1,
-    borderColor: '#333',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 10,
+  subtleActionBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
   },
-  emptyBtnText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: '600',
+  subtleActionBtnText: {
+    color: '#888888',
+    fontSize: 13,
+    fontWeight: '500',
   },
   card: {
-    marginBottom: 18,
-  },
-  cardWatched: {
-    opacity: 0.65,
-  },
-  thumbWrapper: {
-    width: '100%',
-    aspectRatio: 16 / 9,
-    backgroundColor: '#1a1a1a',
-    position: 'relative',
-  },
-  thumbnail: {
-    width: '100%',
-    height: '100%',
-  },
-  badge: {
-    position: 'absolute',
-    bottom: 10,
-    right: 10,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 6,
-  },
-  badgeWatched: {
-    backgroundColor: 'rgba(22, 101, 52, 0.92)',
-  },
-  badgeResume: {
-    backgroundColor: 'rgba(15, 15, 15, 0.9)',
-    borderWidth: 1,
-    borderColor: '#ff4444',
-  },
-  badgeText: {
-    color: '#fff',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  progressTrack: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 4,
-    backgroundColor: 'rgba(255,255,255,0.25)',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: '#ff0000',
-  },
-  cardFooter: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingTop: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#121212',
+  },
+  cardWatched: {
+    opacity: 0.45,
   },
   cardTextCol: {
     flex: 1,
-    paddingRight: 10,
+    paddingRight: 14,
   },
   videoTitle: {
-    color: '#fff',
+    color: '#EAEAEA',
     fontSize: 15,
-    fontWeight: '600',
-    lineHeight: 20,
+    fontWeight: '500',
+    lineHeight: 21,
   },
   videoMeta: {
-    color: '#999',
+    color: '#737373',
     fontSize: 12,
-    marginTop: 4,
+    marginTop: 5,
+  },
+  resumeText: {
+    color: '#B5B5B5',
+  },
+  progressTrack: {
+    marginTop: 8,
+    height: 2,
+    width: '65%',
+    backgroundColor: '#1C1C1C',
+    borderRadius: 1,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#A3A3A3',
+  },
+  thumbnail: {
+    width: 96,
+    height: 54,
+    borderRadius: 6,
+    backgroundColor: '#111111',
+    opacity: 0.82,
   },
   watchToggleBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: '#1d1d1d',
-    borderWidth: 1,
-    borderColor: '#303030',
+    paddingLeft: 12,
+    paddingVertical: 8,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  watchToggleBtnActive: {
-    backgroundColor: 'rgba(22, 101, 52, 0.35)',
-    borderColor: '#2e7d4b',
-  },
-  watchToggleText: {
-    color: '#ddd',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  watchToggleTextActive: {
-    color: '#86efac',
+  listFooter: {
+    paddingVertical: 20,
+    alignItems: 'center',
   },
   modalContainer: {
     flex: 1,
-    backgroundColor: '#121212',
+    backgroundColor: '#0A0A0A',
   },
   modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingHorizontal: 18,
+    paddingVertical: 15,
     borderBottomWidth: 1,
-    borderBottomColor: '#242424',
+    borderBottomColor: '#181818',
   },
   modalTitle: {
-    color: '#fff',
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  modalDoneBtn: {
-    backgroundColor: '#222',
-    borderWidth: 1,
-    borderColor: '#333',
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 16,
-  },
-  modalDoneText: {
-    color: '#fff',
-    fontSize: 14,
+    color: '#EAEAEA',
+    fontSize: 17,
     fontWeight: '600',
   },
+  modalDoneText: {
+    color: '#EAEAEA',
+    fontSize: 15,
+    fontWeight: '500',
+  },
   addSection: {
-    padding: 16,
+    padding: 18,
     borderBottomWidth: 1,
-    borderBottomColor: '#242424',
+    borderBottomColor: '#181818',
   },
   inputRow: {
     flexDirection: 'row',
@@ -1536,39 +1379,37 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    backgroundColor: '#1c1c1c',
-    color: '#fff',
-    borderWidth: 1,
-    borderColor: '#333',
+    backgroundColor: '#141414',
+    color: '#EAEAEA',
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
     fontSize: 14,
   },
   clearInputBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: '#262626',
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: '#1C1C1C',
     alignItems: 'center',
     justifyContent: 'center',
   },
   addBtn: {
-    backgroundColor: '#fff',
+    backgroundColor: '#EAEAEA',
     borderRadius: 10,
     paddingHorizontal: 14,
     paddingVertical: 10,
     justifyContent: 'center',
     alignItems: 'center',
-    minWidth: 74,
+    minWidth: 70,
   },
   addBtnDisabled: {
-    opacity: 0.45,
+    opacity: 0.35,
   },
   addBtnText: {
-    color: '#0f0f0f',
+    color: '#000000',
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   searchTabsRow: {
     flexDirection: 'row',
@@ -1579,39 +1420,36 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 8,
     borderRadius: 8,
-    backgroundColor: '#1c1c1c',
-    borderWidth: 1,
-    borderColor: '#2c2c2c',
+    backgroundColor: '#141414',
     alignItems: 'center',
   },
   searchTabBtnActive: {
-    backgroundColor: '#fff',
-    borderColor: '#fff',
+    backgroundColor: '#EAEAEA',
   },
   searchTabText: {
-    color: '#ccc',
+    color: '#888888',
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   searchTabTextActive: {
-    color: '#0f0f0f',
-    fontWeight: '700',
+    color: '#000000',
+    fontWeight: '600',
   },
   emptySearchHint: {
-    color: '#888',
+    color: '#666666',
     fontSize: 14,
     textAlign: 'center',
-    marginTop: 28,
+    marginTop: 32,
     lineHeight: 20,
-    paddingHorizontal: 12,
+    paddingHorizontal: 16,
   },
   channelResultRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 11,
+    paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#202020',
+    borderBottomColor: '#161616',
     gap: 8,
   },
   channelResultMain: {
@@ -1621,23 +1459,23 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   channelAvatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#222',
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#181818',
   },
   channelAvatarFallback: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#262626',
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#1A1A1A',
     alignItems: 'center',
     justifyContent: 'center',
   },
   channelAvatarInitial: {
-    color: '#fff',
-    fontSize: 16,
-    fontWeight: '700',
+    color: '#EAEAEA',
+    fontSize: 15,
+    fontWeight: '600',
   },
   channelResultActions: {
     flexDirection: 'row',
@@ -1645,64 +1483,58 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   videosPreviewBtn: {
-    backgroundColor: '#222',
-    borderWidth: 1,
-    borderColor: '#343434',
+    backgroundColor: '#181818',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
   },
   videosPreviewBtnText: {
-    color: '#eee',
+    color: '#CCCCCC',
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   subscribeBtn: {
-    backgroundColor: '#fff',
+    backgroundColor: '#EAEAEA',
     paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: 8,
   },
   subscribeBtnAdded: {
-    backgroundColor: 'rgba(22, 101, 52, 0.35)',
-    borderWidth: 1,
-    borderColor: '#2e7d4b',
+    backgroundColor: '#1C1C1C',
   },
   subscribeBtnText: {
-    color: '#0f0f0f',
+    color: '#000000',
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   subscribeBtnTextAdded: {
-    color: '#86efac',
+    color: '#888888',
   },
   previewBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     paddingVertical: 10,
-    backgroundColor: '#181818',
+    backgroundColor: '#101010',
     borderBottomWidth: 1,
-    borderBottomColor: '#262626',
+    borderBottomColor: '#181818',
     gap: 10,
   },
   backBtn: {
-    backgroundColor: '#242424',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
+    paddingVertical: 4,
+    paddingRight: 8,
   },
   backBtnText: {
-    color: '#fff',
-    fontSize: 12,
-    fontWeight: '600',
+    color: '#A3A3A3',
+    fontSize: 13,
+    fontWeight: '500',
   },
   previewChannelTitle: {
     flex: 1,
-    color: '#fff',
+    color: '#EAEAEA',
     fontSize: 15,
-    fontWeight: '700',
+    fontWeight: '600',
     textAlign: 'center',
   },
   searchVideoRow: {
@@ -1711,88 +1543,83 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingVertical: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#202020',
+    borderBottomColor: '#161616',
   },
   searchVideoThumb: {
-    width: 112,
-    aspectRatio: 16 / 9,
+    width: 96,
+    height: 54,
     borderRadius: 6,
-    backgroundColor: '#1e1e1e',
+    backgroundColor: '#141414',
+    opacity: 0.85,
   },
   searchVideoMeta: {
     flex: 1,
   },
   searchVideoTitle: {
-    color: '#fff',
+    color: '#EAEAEA',
     fontSize: 14,
-    fontWeight: '600',
-    lineHeight: 18,
+    fontWeight: '500',
+    lineHeight: 19,
   },
   searchVideoSub: {
-    color: '#999',
+    color: '#737373',
     fontSize: 12,
     marginTop: 4,
   },
   inputHint: {
-    color: '#888',
+    color: '#666666',
     fontSize: 12,
     marginTop: 8,
   },
   errorText: {
-    color: '#ff6b6b',
+    color: '#D47272',
     fontSize: 13,
     marginTop: 8,
   },
   channelList: {
-    padding: 16,
+    padding: 18,
   },
   channelRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 12,
+    paddingVertical: 13,
     borderBottomWidth: 1,
-    borderBottomColor: '#202020',
+    borderBottomColor: '#161616',
   },
   channelInfo: {
     flex: 1,
     paddingRight: 8,
   },
   channelRowName: {
-    color: '#fff',
+    color: '#EAEAEA',
     fontSize: 15,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   channelRowId: {
-    color: '#777',
+    color: '#666666',
     fontSize: 12,
     marginTop: 2,
   },
   removeBtn: {
-    backgroundColor: '#2a1818',
-    borderWidth: 1,
-    borderColor: '#4a2525',
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 8,
   },
   removeBtnText: {
-    color: '#ff8787',
+    color: '#A3A3A3',
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '500',
   },
   resetBtn: {
     marginTop: 24,
     paddingVertical: 12,
     alignItems: 'center',
     borderRadius: 10,
-    backgroundColor: '#1c1c1c',
-    borderWidth: 1,
-    borderColor: '#2c2c2c',
+    backgroundColor: '#141414',
   },
   resetBtnText: {
-    color: '#bbb',
+    color: '#888888',
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '500',
   },
 });
