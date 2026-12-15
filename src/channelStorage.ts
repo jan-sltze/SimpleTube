@@ -276,6 +276,17 @@ function parseGridItems(
     if (vr && typeof vr.videoId === 'string') {
       if (vr.upcomingEventData) continue;
 
+      // Block any YouTube Shorts entries
+      const navUrl = String(
+        vr.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url ?? ''
+      );
+      if (
+        vr.navigationEndpoint?.reelWatchEndpoint ||
+        navUrl.includes('/shorts/')
+      ) {
+        continue;
+      }
+
       const title = extractText(vr.title).trim();
       const publishedText = extractText(vr.publishedTimeText).trim();
       if (!title) continue;
@@ -318,7 +329,7 @@ export async function fetchChannelVideosPage(
   const html = await response.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
   );
   if (!initialData) {
     throw new Error('Could not parse channel data');
@@ -485,6 +496,19 @@ export async function fetchVideosForChannel(
       .map((entry: any) => {
         const videoId = String(entry['yt:videoId'] ?? '').trim();
         if (!videoId) return null;
+
+        // Block YouTube Shorts (identified via /shorts/ in entry link href)
+        const links = Array.isArray(entry.link)
+          ? entry.link
+          : entry.link
+          ? [entry.link]
+          : [];
+        const isShort = links.some((l: any) => {
+          const href = String(l?.['@_href'] ?? l?.href ?? '');
+          return href.includes('/shorts/');
+        });
+        if (isShort) return null;
+
         return {
           videoId,
           title: String(entry.title ?? '').trim(),
@@ -573,7 +597,7 @@ export async function searchYouTubeChannels(
   const html = await res.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
   );
   if (!initialData) return [];
 
