@@ -451,6 +451,7 @@ export function parseBackupJson(rawInput: string): AppBackupPayload {
 function extractText(node: any): string {
   if (!node) return '';
   if (typeof node === 'string') return node;
+  if (typeof node.content === 'string') return node.content;
   if (typeof node.simpleText === 'string') return node.simpleText;
   if (Array.isArray(node.runs)) {
     return node.runs.map((r: any) => r?.text ?? '').join('');
@@ -537,6 +538,69 @@ function parseGridItems(
   let nextToken: string | null = null;
 
   for (const item of items) {
+    // 1. Modern YouTube lockupViewModel (used on channel /videos tabs & continuations)
+    const lvm =
+      item?.richItemRenderer?.content?.lockupViewModel ??
+      item?.lockupViewModel;
+
+    if (lvm && typeof lvm === 'object') {
+      const contentType = String(lvm.contentType ?? '');
+      if (contentType && contentType !== 'LOCKUP_CONTENT_TYPE_VIDEO') {
+        continue;
+      }
+
+      const innertubeCmd =
+        lvm.rendererContext?.commandContext?.onTap?.innertubeCommand;
+      const navUrl = String(
+        innertubeCmd?.commandMetadata?.webCommandMetadata?.url ?? ''
+      );
+      if (innertubeCmd?.reelWatchEndpoint || navUrl.includes('/shorts/')) {
+        continue;
+      }
+
+      const videoId = String(
+        lvm.contentId ?? innertubeCmd?.watchEndpoint?.videoId ?? ''
+      ).trim();
+      const metaVm = lvm.metadata?.lockupMetadataViewModel;
+      const title = extractText(metaVm?.title).trim();
+
+      if (videoId && title) {
+        const rows: any[] =
+          metaVm?.metadata?.contentMetadataViewModel?.metadataRows ?? [];
+        const parts: string[] = [];
+        for (const row of rows) {
+          for (const part of row?.metadataParts ?? []) {
+            const text = extractText(part?.text).trim();
+            if (text) parts.push(text);
+          }
+        }
+
+        const isUpcoming = parts.some((p) =>
+          /^(premieres|scheduled|upcoming)\b/i.test(p)
+        );
+        if (isUpcoming) continue;
+
+        const publishedText =
+          parts.find((p) => /\bago\b/i.test(p)) ??
+          parts.find((p) => !/\bviews?\b/i.test(p)) ??
+          '';
+
+        videos.push({
+          videoId,
+          title,
+          channelName: channel.name,
+          channelId: channel.channelId,
+          published: publishedText
+            ? relativeTimeToIso(publishedText)
+            : new Date().toISOString(),
+          publishedText: publishedText || undefined,
+          thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        });
+      }
+      continue;
+    }
+
+    // 2. Legacy videoRenderer / gridVideoRenderer fallback
     const vr =
       item?.richItemRenderer?.content?.videoRenderer ??
       item?.gridVideoRenderer ??
@@ -545,7 +609,6 @@ function parseGridItems(
     if (vr && typeof vr.videoId === 'string') {
       if (vr.upcomingEventData) continue;
 
-      // Block any YouTube Shorts entries
       const navUrl = String(
         vr.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url ?? ''
       );
@@ -574,10 +637,15 @@ function parseGridItems(
       continue;
     }
 
-    const cir = item?.continuationItemRenderer;
+    // 3. Pagination continuation token
+    const cir =
+      item?.continuationItemRenderer ??
+      item?.richItemRenderer?.content?.continuationItemRenderer;
     const token =
       cir?.continuationEndpoint?.continuationCommand?.token ??
-      cir?.button?.buttonRenderer?.command?.continuationCommand?.token;
+      cir?.button?.buttonRenderer?.command?.continuationCommand?.token ??
+      cir?.button?.buttonRenderer?.navigationEndpoint?.continuationCommand
+        ?.token;
     if (typeof token === 'string' && token.length > 0) {
       nextToken = token;
     }
