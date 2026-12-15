@@ -18,6 +18,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { Channel } from './src/channels';
 import {
@@ -78,6 +79,14 @@ export default function App() {
   const lastSavedRef = useRef<number>(0);
 
   const isFullscreen = Boolean(activeVideo) && width > height;
+
+  const sortedChannels = useMemo(
+    () =>
+      [...channels].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      ),
+    [channels]
+  );
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -407,32 +416,19 @@ export default function App() {
       {!isFullscreen && (
         <View style={styles.header}>
           <Text style={styles.headerTitle}>SimpleTube</Text>
-          <View style={styles.headerActions}>
-            <TouchableOpacity
-              style={styles.searchIconBtn}
-              activeOpacity={0.75}
-              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-              onPress={() => {
-                setChannelListExpanded(false);
-                setSearchError(null);
-                setPreviewChannel(null);
-                setSearchModalVisible(true);
-              }}
-            >
-              <Text style={styles.searchIconText}>🔍</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.manageHeaderBtn}
-              activeOpacity={0.75}
-              onPress={() => {
-                setChannelListExpanded(false);
-                setChannelError(null);
-                setManageModalVisible(true);
-              }}
-            >
-              <Text style={styles.manageHeaderBtnText}>+ Channels</Text>
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity
+            style={styles.searchIconBtn}
+            activeOpacity={0.75}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            onPress={() => {
+              setChannelListExpanded(false);
+              setSearchError(null);
+              setPreviewChannel(null);
+              setSearchModalVisible(true);
+            }}
+          >
+            <Ionicons name="search" size={18} color="#fff" />
+          </TouchableOpacity>
         </View>
       )}
 
@@ -514,7 +510,7 @@ export default function App() {
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   onPress={() => setActiveVideo(null)}
                 >
-                  <Text style={styles.closeIconText}>✕</Text>
+                  <Ionicons name="close" size={16} color="#ddd" />
                 </TouchableOpacity>
               </View>
             </>
@@ -532,14 +528,7 @@ export default function App() {
                   (selectedChannel === 'ALL' || channelListExpanded) && styles.chipActive,
                 ]}
                 activeOpacity={0.8}
-                onPress={() => {
-                  if (selectedChannel !== 'ALL') {
-                    setSelectedChannel('ALL');
-                    setChannelListExpanded(true);
-                  } else {
-                    setChannelListExpanded((prev) => !prev);
-                  }
-                }}
+                onPress={() => setChannelListExpanded((prev) => !prev)}
               >
                 <Text
                   style={[
@@ -551,7 +540,7 @@ export default function App() {
                 </Text>
               </TouchableOpacity>
 
-              {channels.map((ch) => (
+              {sortedChannels.map((ch) => (
                 <TouchableOpacity
                   key={ch.channelId}
                   style={[styles.chip, selectedChannel === ch.name && styles.chipActive]}
@@ -571,23 +560,23 @@ export default function App() {
             </ScrollView>
           </View>
 
-          {channelListExpanded && (
-            <View style={styles.verticalChannelPanel}>
+          {channelListExpanded ? (
+            <View style={styles.fullPageChannelPanel}>
               <View style={styles.verticalChannelHeader}>
                 <Text style={styles.verticalChannelHeaderText}>
-                  Channels ({channels.length})
+                  Channels ({sortedChannels.length})
                 </Text>
                 <TouchableOpacity
                   onPress={() => setChannelListExpanded(false)}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
-                  <Text style={styles.verticalChannelClose}>✕</Text>
+                  <Ionicons name="close" size={20} color="#999" />
                 </TouchableOpacity>
               </View>
 
               <ScrollView
                 style={styles.verticalChannelScroll}
-                nestedScrollEnabled
+                contentContainerStyle={styles.verticalChannelScrollContent}
                 showsVerticalScrollIndicator
               >
                 <TouchableOpacity
@@ -609,12 +598,17 @@ export default function App() {
                   >
                     All Channels
                   </Text>
-                  <Text style={styles.verticalChannelCount}>
+                  <Text
+                    style={[
+                      styles.verticalChannelCount,
+                      selectedChannel === 'ALL' && styles.verticalChannelCountActive,
+                    ]}
+                  >
                     {videos.length} {selectedChannel === 'ALL' ? '· ✓' : ''}
                   </Text>
                 </TouchableOpacity>
 
-                {channels.map((ch) => {
+                {sortedChannels.map((ch) => {
                   const isSelected = selectedChannel === ch.name;
                   const count = videoCountByChannel[ch.name] ?? 0;
                   return (
@@ -639,17 +633,35 @@ export default function App() {
                       >
                         {ch.name}
                       </Text>
-                      <Text style={styles.verticalChannelCount}>
+                      <Text
+                        style={[
+                          styles.verticalChannelCount,
+                          isSelected && styles.verticalChannelCountActive,
+                        ]}
+                      >
                         {count} {isSelected ? '· ✓' : ''}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
               </ScrollView>
-            </View>
-          )}
 
-          {loading ? (
+              <View style={styles.verticalChannelFooter}>
+                <TouchableOpacity
+                  style={styles.manageChannelsBottomBtn}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    setChannelListExpanded(false);
+                    setChannelError(null);
+                    setManageModalVisible(true);
+                  }}
+                >
+                  <Ionicons name="add" size={18} color="#0f0f0f" />
+                  <Text style={styles.manageChannelsBottomBtnText}>Channels</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : loading ? (
             <View style={styles.center}>
               <ActivityIndicator size="large" color="#ffffff" />
             </View>
@@ -799,7 +811,7 @@ export default function App() {
                     setSearchError(null);
                   }}
                 >
-                  <Text style={styles.clearInputText}>✕</Text>
+                  <Ionicons name="close" size={14} color="#bbb" />
                 </TouchableOpacity>
               )}
               <TouchableOpacity
@@ -1110,7 +1122,7 @@ export default function App() {
           </View>
 
           <FlatList
-            data={channels}
+            data={sortedChannels}
             keyExtractor={(item) => item.channelId}
             contentContainerStyle={styles.channelList}
             renderItem={({ item }) => (
@@ -1169,36 +1181,15 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: -0.3,
   },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
   searchIconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: '#1e1e1e',
     borderWidth: 1,
     borderColor: '#333',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  searchIconText: {
-    fontSize: 14,
-  },
-  manageHeaderBtn: {
-    backgroundColor: '#1e1e1e',
-    borderWidth: 1,
-    borderColor: '#333',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 18,
-  },
-  manageHeaderBtnText: {
-    color: '#fff',
-    fontSize: 13,
-    fontWeight: '600',
   },
   playerSection: {
     backgroundColor: '#141414',
@@ -1277,11 +1268,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  closeIconText: {
-    color: '#ddd',
-    fontSize: 13,
-    fontWeight: '700',
-  },
   filterBar: {
     paddingVertical: 10,
     paddingHorizontal: 12,
@@ -1310,20 +1296,18 @@ const styles = StyleSheet.create({
     color: '#0f0f0f',
     fontWeight: '700',
   },
-  verticalChannelPanel: {
-    backgroundColor: '#151515',
-    borderBottomWidth: 1,
-    borderBottomColor: '#2a2a2a',
+  fullPageChannelPanel: {
+    flex: 1,
+    backgroundColor: '#0f0f0f',
     paddingHorizontal: 12,
-    paddingTop: 10,
-    paddingBottom: 12,
+    paddingTop: 12,
   },
   verticalChannelHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 4,
-    paddingBottom: 8,
+    paddingBottom: 10,
   },
   verticalChannelHeaderText: {
     color: '#888',
@@ -1332,25 +1316,23 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     letterSpacing: 0.5,
   },
-  verticalChannelClose: {
-    color: '#999',
-    fontSize: 14,
-    fontWeight: '700',
-  },
   verticalChannelScroll: {
-    maxHeight: 280,
+    flex: 1,
+  },
+  verticalChannelScrollContent: {
+    paddingBottom: 12,
   },
   verticalChannelItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 14,
-    paddingVertical: 11,
+    paddingVertical: 12,
     borderRadius: 10,
-    backgroundColor: '#1d1d1d',
+    backgroundColor: '#1a1a1a',
     borderWidth: 1,
-    borderColor: '#282828',
-    marginBottom: 6,
+    borderColor: '#262626',
+    marginBottom: 8,
   },
   verticalChannelItemActive: {
     backgroundColor: '#fff',
@@ -1359,7 +1341,7 @@ const styles = StyleSheet.create({
   verticalChannelName: {
     flex: 1,
     color: '#eee',
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '600',
     paddingRight: 10,
   },
@@ -1369,8 +1351,31 @@ const styles = StyleSheet.create({
   },
   verticalChannelCount: {
     color: '#888',
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
+  },
+  verticalChannelCountActive: {
+    color: '#0f0f0f',
+  },
+  verticalChannelFooter: {
+    paddingTop: 10,
+    paddingBottom: 14,
+    borderTopWidth: 1,
+    borderTopColor: '#202020',
+  },
+  manageChannelsBottomBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#fff',
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+  manageChannelsBottomBtnText: {
+    color: '#0f0f0f',
+    fontSize: 15,
+    fontWeight: '700',
   },
   center: {
     flex: 1,
@@ -1547,11 +1552,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#262626',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  clearInputText: {
-    color: '#bbb',
-    fontSize: 12,
-    fontWeight: '700',
   },
   addBtn: {
     backgroundColor: '#fff',
