@@ -221,9 +221,10 @@ function parseGridItems(
       continue;
     }
 
+    const cir = item?.continuationItemRenderer;
     const token =
-      item?.continuationItemRenderer?.continuationEndpoint?.continuationCommand
-        ?.token;
+      cir?.continuationEndpoint?.continuationCommand?.token ??
+      cir?.button?.buttonRenderer?.command?.continuationCommand?.token;
     if (typeof token === 'string' && token.length > 0) {
       nextToken = token;
     }
@@ -307,6 +308,11 @@ export async function fetchMoreChannelVideos(
       'Content-Type': 'application/json',
       'User-Agent': DESKTOP_UA,
       'Accept-Language': 'en-US,en;q=0.9',
+      Origin: 'https://www.youtube.com',
+      Referer: `https://www.youtube.com/channel/${channel.channelId}/videos`,
+      'X-YouTube-Client-Name': '1',
+      'X-YouTube-Client-Version': continuation.clientVersion,
+      Cookie: YOUTUBE_HEADERS.Cookie,
       ...(continuation.visitorData
         ? { 'X-Goog-Visitor-Id': continuation.visitorData }
         : {}),
@@ -332,7 +338,14 @@ export async function fetchMoreChannelVideos(
   }
 
   const data = await response.json();
-  const actions: any[] = data?.onResponseReceivedActions ?? [];
+  const actions: any[] = [
+    ...(Array.isArray(data?.onResponseReceivedActions)
+      ? data.onResponseReceivedActions
+      : []),
+    ...(Array.isArray(data?.onResponseReceivedEndpoints)
+      ? data.onResponseReceivedEndpoints
+      : []),
+  ];
   const continuationItems: any[] = [];
 
   for (const action of actions) {
