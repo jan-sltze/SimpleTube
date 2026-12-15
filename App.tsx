@@ -9,6 +9,7 @@ import {
   RefreshControl,
   SafeAreaView,
   ScrollView,
+  Share,
   StatusBar,
   StyleSheet,
   Text,
@@ -23,6 +24,7 @@ import { Channel } from './src/channels';
 import {
   ChannelContinuationState,
   ChannelSearchResult,
+  createBackupJson,
   DefaultHomeView,
   fetchChannelVideosPage,
   fetchMoreChannelVideos,
@@ -33,10 +35,13 @@ import {
   loadDefaultHome,
   loadHistoryMeta,
   loadWatchlist,
+  parseBackupJson,
   resetDefaultChannels,
   resolveChannelFromInput,
   saveChannels,
   saveDefaultHome,
+  saveHistoryMeta,
+  saveWatchlist,
   searchYouTubeChannels,
   toggleWatchlistItem,
   upsertHistoryMeta,
@@ -81,7 +86,6 @@ export default function App() {
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
   const [activeVideo, setActiveVideo] = useState<FeedVideoItem | null>(null);
-  const [initialStartSec, setInitialStartSec] = useState<number>(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
 
   // Watch History modal
@@ -93,6 +97,15 @@ export default function App() {
   const [channelInput, setChannelInput] = useState('');
   const [addingChannel, setAddingChannel] = useState(false);
   const [channelError, setChannelError] = useState<string | null>(null);
+
+  // Export / Import Backup modal
+  const [backupModalVisible, setBackupModalVisible] = useState(false);
+  const [importInput, setImportInput] = useState('');
+  const [importingBackup, setImportingBackup] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Optional search modal
   const [searchModalVisible, setSearchModalVisible] = useState(false);
@@ -107,8 +120,10 @@ export default function App() {
 
   const webViewRef = useRef<WebView | null>(null);
   const lastSavedRef = useRef<number>(0);
+  const activeVideoRef = useRef<{ videoId: string; startSec: number } | null>(null);
 
-  const isFullscreen = Boolean(activeVideo) && width > height;
+  const showPlayer = Boolean(activeVideo) && !channelListExpanded;
+  const isFullscreen = showPlayer && width > height;
 
   const sortedChannels = useMemo(
     () =>
@@ -128,6 +143,18 @@ export default function App() {
     [watchlist, watchHistory]
   );
 
+  const backupJsonString = useMemo(
+    () =>
+      createBackupJson({
+        defaultHome,
+        channels,
+        watchlist,
+        watchHistory,
+        historyMeta,
+      }),
+    [defaultHome, channels, watchlist, watchHistory, historyMeta]
+  );
+
   const selectedChannelObj = useMemo(() => {
     if (selectedChannel === 'ALL' || selectedChannel === 'WATCHLIST') return null;
     const saved = channels.find((c) => c.name === selectedChannel);
@@ -137,6 +164,17 @@ export default function App() {
     }
     return null;
   }, [channels, selectedChannel, browsingChannel]);
+
+  const sendLoadCommandToPlayer = useCallback((videoId: string, startSec: number) => {
+    const safeId = JSON.stringify(videoId);
+    const safeStart = Math.max(0, Math.floor(startSec));
+    webViewRef.current?.injectJavaScript(`
+      if (typeof window.loadAndPlayVideo === 'function') {
+        window.loadAndPlayVideo(${safeId}, ${safeStart});
+      }
+      true;
+    `);
+  }, []);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -284,6 +322,116 @@ export default function App() {
     setWatchlist(updated);
   };
 
+  const handleShareBackup = async () => {
+    try {
+      await Share.share({
+        message: backupJsonString,
+        title: 'SimpleTube Backup',
+      });
+    } catch {
+      // User cancelled share sheet
+    }
+  };
+
+  const handleImportBackup = async (mode: 'MERGE' | 'REPLACE') => {
+    setBackupFeedback(null);
+    setImportingBackup(true);
+    try {
+      const parsed = parseBackupJson(importInput);
+
+      // 1. Channels
+      let nextChannels: Channel[];
+      if (mode === 'REPLACE' && parsed.channels.length > 0) {
+        nextChannels = parsed.channels;
+      } else {
+        const existingIds = new Set(channels.map((c) => c.channelId));
+        const added = parsed.channels.filter((c) => !existingIds.has(c.channelId));
+        nextChannels = [...channels, ...added];
+      }
+      await saveChannels(nextChannels);
+      setChannels(nextChannels);
+
+      // 2. Watchlist
+      let nextWatchlist: WatchlistVideoItem[];
+      if (mode === 'REPLACE') {
+        nextWatchlist = parsed.watchlist;
+      } else {
+        const existingWatchlistIds = new Set(watchlist.map((v) => v.videoId));
+        const addedWatchlist = parsed.watchlist.filter(
+          (v) => !existingWatchlistIds.has(v.videoId)
+        );
+        nextWatchlist = [...addedWatchlist, ...watchlist];
+      }
+      await saveWatchlist(nextWatchlist);
+      setWatchlist(nextWatchlist);
+
+      // 3. History Metadata
+      let nextHistoryMeta: Record<string, HistoryVideoMeta>;
+      if (mode === 'REPLACE') {
+        nextHistoryMeta = parsed.historyMeta;
+      } else {
+        nextHistoryMeta = { ...historyMeta };
+        for (const [videoId, item] of Object.entries(parsed.historyMeta)) {
+          const existing = nextHistoryMeta[videoId];
+          if (!existing || item.lastWatchedAt > existing.lastWatchedAt) {
+            nextHistoryMeta[videoId] = item;
+          }
+        }
+      }
+      const savedMeta = await saveHistoryMeta(nextHistoryMeta);
+      setHistoryMeta(savedMeta);
+
+      // 4. Watch Progress / History
+      const nextHistory: WatchHistoryMap =
+        mode === 'REPLACE' ? {} : { ...watchHistory };
+      let latestUpdatedMap: WatchHistoryMap = nextHistory;
+
+      for (const [videoId, entry] of Object.entries(parsed.watchHistory)) {
+        const existing = nextHistory[videoId];
+        if (
+          mode === 'MERGE' &&
+          existing &&
+          (existing.watched || existing.position >= entry.position)
+        ) {
+          continue;
+        }
+        const pos =
+          entry.watched && entry.duration > 0 ? entry.duration : entry.position;
+        latestUpdatedMap = await saveWatchProgress(videoId, pos, entry.duration);
+        nextHistory[videoId] = {
+          position: pos,
+          duration: entry.duration,
+          watched: Boolean(entry.watched),
+        };
+      }
+      setWatchHistory(
+        Object.keys(parsed.watchHistory).length > 0 && mode === 'MERGE'
+          ? latestUpdatedMap
+          : nextHistory
+      );
+
+      // 5. Default Home
+      if (mode === 'REPLACE' && parsed.defaultHome) {
+        setDefaultHome(parsed.defaultHome);
+        await saveDefaultHome(parsed.defaultHome);
+        setSelectedChannel(parsed.defaultHome);
+      }
+
+      setImportInput('');
+      setBackupFeedback({
+        type: 'success',
+        text: `${mode === 'MERGE' ? 'Merged' : 'Restored'} ${parsed.channels.length} channels, ${parsed.watchlist.length} watchlist, and ${Object.keys(parsed.watchHistory).length} history entries.`,
+      });
+    } catch (err: any) {
+      setBackupFeedback({
+        type: 'error',
+        text: err?.message ?? 'Could not import backup.',
+      });
+    } finally {
+      setImportingBackup(false);
+    }
+  };
+
   const handleAddChannel = async () => {
     setChannelError(null);
     setAddingChannel(true);
@@ -410,16 +558,40 @@ export default function App() {
 
     upsertHistoryMeta(video).then(setHistoryMeta);
 
-    if (activeVideo?.videoId === video.videoId) {
-      return;
-    }
-
     const entry = watchHistory[video.videoId];
     const startAt = entry && !entry.watched && entry.position >= 10 ? entry.position : 0;
-    setInitialStartSec(startAt);
+
+    activeVideoRef.current = { videoId: video.videoId, startSec: startAt };
     setPlaybackRate(1);
     lastSavedRef.current = 0;
     setActiveVideo(video);
+    sendLoadCommandToPlayer(video.videoId, startAt);
+  };
+
+  const closeVideo = () => {
+    activeVideoRef.current = null;
+    setActiveVideo(null);
+    webViewRef.current?.injectJavaScript(`
+      if (typeof window.stopAndClearVideo === 'function') {
+        window.stopAndClearVideo();
+      }
+      true;
+    `);
+  };
+
+  const handleToggleChannelMenu = () => {
+    setChannelListExpanded((prev) => {
+      const next = !prev;
+      if (next) {
+        webViewRef.current?.injectJavaScript(`
+          if (window.player && typeof window.player.pauseVideo === 'function') {
+            window.player.pauseVideo();
+          }
+          true;
+        `);
+      }
+      return next;
+    });
   };
 
   const handleJumpToActiveChannel = () => {
@@ -451,10 +623,19 @@ export default function App() {
   };
 
   const handlePlayerMessage = async (event: WebViewMessageEvent) => {
-    if (!activeVideo) return;
     try {
       const data = JSON.parse(event.nativeEvent.data);
-      if (data.type === 'progress') {
+      if (data.type === 'ready') {
+        if (activeVideoRef.current) {
+          sendLoadCommandToPlayer(
+            activeVideoRef.current.videoId,
+            activeVideoRef.current.startSec
+          );
+        }
+        return;
+      }
+
+      if (data.type === 'progress' && activeVideo) {
         const pos = Number(data.currentTime) || 0;
         const dur = Number(data.duration) || 0;
         if (dur > 0 && Math.abs(pos - lastSavedRef.current) >= 2) {
@@ -507,9 +688,8 @@ export default function App() {
     `);
   };
 
-  const playerHtml = useMemo(() => {
-    if (!activeVideo) return '';
-    return `
+  const playerHtml = useMemo(
+    () => `
       <!DOCTYPE html>
       <html>
         <head>
@@ -525,7 +705,10 @@ export default function App() {
           <div id="player"></div>
           <script src="https://www.youtube.com/iframe_api"></script>
           <script>
-            var player;
+            var player = null;
+            var playerReady = false;
+            var pendingVideo = null;
+            var currentLoadedId = null;
             var timer = null;
 
             function sendProgress() {
@@ -537,15 +720,57 @@ export default function App() {
               }));
             }
 
+            window.loadAndPlayVideo = function(videoId, startSeconds) {
+              if (!videoId) return;
+              var start = Math.max(0, Math.floor(startSeconds || 0));
+              if (player && playerReady && typeof player.loadVideoById === 'function') {
+                pendingVideo = null;
+                if (currentLoadedId === videoId) {
+                  if (typeof player.playVideo === 'function') {
+                    player.playVideo();
+                  }
+                  return;
+                }
+                currentLoadedId = videoId;
+                player.loadVideoById({
+                  videoId: videoId,
+                  startSeconds: start
+                });
+                if (typeof player.setPlaybackRate === 'function') {
+                  player.setPlaybackRate(1);
+                }
+                if (typeof player.playVideo === 'function') {
+                  player.playVideo();
+                }
+              } else {
+                pendingVideo = { videoId: videoId, startSeconds: start };
+              }
+            };
+
+            window.stopAndClearVideo = function() {
+              pendingVideo = null;
+              currentLoadedId = null;
+              if (timer) {
+                clearInterval(timer);
+                timer = null;
+              }
+              if (player && playerReady) {
+                if (typeof player.pauseVideo === 'function') {
+                  player.pauseVideo();
+                }
+                if (typeof player.stopVideo === 'function') {
+                  player.stopVideo();
+                }
+              }
+            };
+
             function onYouTubeIframeAPIReady() {
               player = new YT.Player('player', {
-                videoId: '${activeVideo.videoId}',
                 host: 'https://www.youtube.com',
                 playerVars: {
                   hl: 'en',
                   playsinline: 1,
                   autoplay: 1,
-                  start: ${Math.floor(initialStartSec)},
                   rel: 0,
                   modestbranding: 1,
                   fs: 1,
@@ -554,6 +779,20 @@ export default function App() {
                   widget_referrer: '${EMBED_ORIGIN}'
                 },
                 events: {
+                  onReady: function(event) {
+                    playerReady = true;
+                    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ready' }));
+                    if (pendingVideo) {
+                      var next = pendingVideo;
+                      pendingVideo = null;
+                      currentLoadedId = next.videoId;
+                      event.target.loadVideoById({
+                        videoId: next.videoId,
+                        startSeconds: next.startSeconds
+                      });
+                      event.target.playVideo();
+                    }
+                  },
                   onStateChange: function(event) {
                     if (event.data === YT.PlayerState.PLAYING) {
                       if (!timer) timer = setInterval(sendProgress, 2000);
@@ -569,8 +808,9 @@ export default function App() {
           </script>
         </body>
       </html>
-    `;
-  }, [activeVideo, initialStartSec]);
+    `,
+    []
+  );
 
   const channelScopeVideos = useMemo(() => {
     if (selectedChannel === 'WATCHLIST') return watchlist;
@@ -704,7 +944,7 @@ export default function App() {
           <TouchableOpacity
             style={styles.headerTitleBtn}
             activeOpacity={0.7}
-            onPress={() => setChannelListExpanded((prev) => !prev)}
+            onPress={handleToggleChannelMenu}
           >
             <Text style={styles.headerTitle} numberOfLines={1}>
               {activeHeaderLabel}
@@ -758,125 +998,141 @@ export default function App() {
         </View>
       )}
 
-      {activeVideo && !channelListExpanded && (
-        <View style={[styles.playerSection, isFullscreen && styles.playerSectionFullscreen]}>
-          <View style={[styles.webViewWrapper, isFullscreen && styles.webViewWrapperFullscreen]}>
-            <WebView
-              ref={webViewRef}
-              source={{ html: playerHtml, baseUrl: EMBED_ORIGIN }}
-              originWhitelist={['*']}
-              style={styles.webView}
-              javaScriptEnabled
-              domStorageEnabled
-              allowsInlineMediaPlayback
-              allowsFullscreenVideo
-              allowsPictureInPictureMediaPlayback={false}
-              mediaPlaybackRequiresUserAction={false}
-              onMessage={handlePlayerMessage}
-            />
-          </View>
+      {/* Persistent WebView Player (kept mounted for instant playback via loadVideoById) */}
+      <View
+        pointerEvents={showPlayer ? 'auto' : 'none'}
+        style={[
+          !showPlayer
+            ? styles.playerSectionHidden
+            : isFullscreen
+            ? styles.playerSectionFullscreen
+            : styles.playerSection,
+        ]}
+      >
+        <View style={[styles.webViewWrapper, isFullscreen && styles.webViewWrapperFullscreen]}>
+          <WebView
+            ref={webViewRef}
+            source={{ html: playerHtml, baseUrl: EMBED_ORIGIN }}
+            originWhitelist={['*']}
+            style={styles.webView}
+            javaScriptEnabled
+            domStorageEnabled
+            allowsInlineMediaPlayback
+            allowsFullscreenVideo
+            allowsPictureInPictureMediaPlayback={false}
+            mediaPlaybackRequiresUserAction={false}
+            onLoadEnd={() => {
+              if (activeVideoRef.current) {
+                sendLoadCommandToPlayer(
+                  activeVideoRef.current.videoId,
+                  activeVideoRef.current.startSec
+                );
+              }
+            }}
+            onMessage={handlePlayerMessage}
+          />
+        </View>
 
-          {!isFullscreen && (
-            <View style={styles.nowPlayingPanel}>
-              <View style={styles.controlsBar}>
-                <TouchableOpacity
-                  style={styles.controlBtn}
-                  activeOpacity={0.65}
-                  onPress={() => seekBy(-15)}
-                >
-                  <Text style={styles.controlText}>-15s</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.controlBtn}
-                  activeOpacity={0.65}
-                  onPress={() => seekBy(15)}
-                >
-                  <Text style={styles.controlText}>+15s</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.controlBtn}
-                  activeOpacity={0.65}
-                  onPress={cyclePlaybackRate}
-                >
-                  <Text style={styles.controlText}>{playbackRate}x</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.controlBtn}
-                  activeOpacity={0.65}
-                  onPress={restartVideo}
-                >
-                  <Text style={styles.controlText}>Restart</Text>
-                </TouchableOpacity>
+        {showPlayer && !isFullscreen && activeVideo && (
+          <View style={styles.nowPlayingPanel}>
+            <View style={styles.controlsBar}>
+              <TouchableOpacity
+                style={styles.controlBtn}
+                activeOpacity={0.65}
+                onPress={() => seekBy(-15)}
+              >
+                <Text style={styles.controlText}>-15s</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.controlBtn}
+                activeOpacity={0.65}
+                onPress={() => seekBy(15)}
+              >
+                <Text style={styles.controlText}>+15s</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.controlBtn}
+                activeOpacity={0.65}
+                onPress={cyclePlaybackRate}
+              >
+                <Text style={styles.controlText}>{playbackRate}x</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.controlBtn}
+                activeOpacity={0.65}
+                onPress={restartVideo}
+              >
+                <Text style={styles.controlText}>Restart</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.activeMetaRow}>
+              <View style={styles.activeMetaText}>
+                <Text style={styles.activeTitle} numberOfLines={2}>
+                  {activeVideo.title}
+                </Text>
+                <View style={styles.activeSubRow}>
+                  <TouchableOpacity
+                    style={styles.activeChannelBtn}
+                    activeOpacity={canJumpToActiveChannel ? 0.65 : 1}
+                    disabled={!canJumpToActiveChannel}
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
+                    onPress={handleJumpToActiveChannel}
+                  >
+                    <Text
+                      style={[
+                        styles.activeChannelText,
+                        canJumpToActiveChannel && styles.activeChannelTextClickable,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {activeVideo.channelName}
+                    </Text>
+                    {canJumpToActiveChannel && (
+                      <Feather
+                        name="chevron-right"
+                        size={13}
+                        color="#B5B5B5"
+                        style={styles.activeChannelChevron}
+                      />
+                    )}
+                  </TouchableOpacity>
+
+                  {watchHistory[activeVideo.videoId]?.position > 0 && (
+                    <Text style={styles.activeSub}>
+                      {` · ${formatTimestamp(watchHistory[activeVideo.videoId].position)}`}
+                    </Text>
+                  )}
+                </View>
               </View>
 
-              <View style={styles.activeMetaRow}>
-                <View style={styles.activeMetaText}>
-                  <Text style={styles.activeTitle} numberOfLines={2}>
-                    {activeVideo.title}
-                  </Text>
-                  <View style={styles.activeSubRow}>
-                    <TouchableOpacity
-                      style={styles.activeChannelBtn}
-                      activeOpacity={canJumpToActiveChannel ? 0.65 : 1}
-                      disabled={!canJumpToActiveChannel}
-                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 6 }}
-                      onPress={handleJumpToActiveChannel}
-                    >
-                      <Text
-                        style={[
-                          styles.activeChannelText,
-                          canJumpToActiveChannel && styles.activeChannelTextClickable,
-                        ]}
-                        numberOfLines={1}
-                      >
-                        {activeVideo.channelName}
-                      </Text>
-                      {canJumpToActiveChannel && (
-                        <Feather
-                          name="chevron-right"
-                          size={13}
-                          color="#B5B5B5"
-                          style={styles.activeChannelChevron}
-                        />
-                      )}
-                    </TouchableOpacity>
+              <View style={styles.activeRightActions}>
+                <TouchableOpacity
+                  style={styles.nowPlayingActionBtn}
+                  activeOpacity={0.65}
+                  hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+                  onPress={() => handleToggleWatchlist(activeVideo)}
+                >
+                  <Ionicons
+                    name={isActiveInWatchlist ? 'bookmark' : 'bookmark-outline'}
+                    size={15}
+                    color={isActiveInWatchlist ? '#A3A3A3' : '#737373'}
+                  />
+                </TouchableOpacity>
 
-                    {watchHistory[activeVideo.videoId]?.position > 0 && (
-                      <Text style={styles.activeSub}>
-                        {` · ${formatTimestamp(watchHistory[activeVideo.videoId].position)}`}
-                      </Text>
-                    )}
-                  </View>
-                </View>
-
-                <View style={styles.activeRightActions}>
-                  <TouchableOpacity
-                    style={styles.nowPlayingActionBtn}
-                    activeOpacity={0.65}
-                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                    onPress={() => handleToggleWatchlist(activeVideo)}
-                  >
-                    <Ionicons
-                      name={isActiveInWatchlist ? 'bookmark' : 'bookmark-outline'}
-                      size={15}
-                      color={isActiveInWatchlist ? '#A3A3A3' : '#737373'}
-                    />
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.nowPlayingActionBtn}
-                    activeOpacity={0.65}
-                    hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
-                    onPress={() => setActiveVideo(null)}
-                  >
-                    <Feather name="x" size={16} color="#999999" />
-                  </TouchableOpacity>
-                </View>
+                <TouchableOpacity
+                  style={styles.nowPlayingActionBtn}
+                  activeOpacity={0.65}
+                  hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
+                  onPress={closeVideo}
+                >
+                  <Feather name="x" size={16} color="#999999" />
+                </TouchableOpacity>
               </View>
             </View>
-          )}
-        </View>
-      )}
+          </View>
+        )}
+      </View>
 
       {!isFullscreen && (
         <>
@@ -1024,18 +1280,33 @@ export default function App() {
                   </View>
                 </View>
 
-                <TouchableOpacity
-                  style={styles.manageChannelsBottomBtn}
-                  activeOpacity={0.7}
-                  onPress={() => {
-                    setChannelListExpanded(false);
-                    setChannelError(null);
-                    setManageModalVisible(true);
-                  }}
-                >
-                  <Feather name="plus" size={16} color="#EAEAEA" />
-                  <Text style={styles.manageChannelsBottomBtnText}>Channels</Text>
-                </TouchableOpacity>
+                <View style={styles.footerButtonsRow}>
+                  <TouchableOpacity
+                    style={[styles.manageChannelsBottomBtn, { flex: 1 }]}
+                    activeOpacity={0.7}
+                    onPress={() => {
+                      setChannelListExpanded(false);
+                      setChannelError(null);
+                      setManageModalVisible(true);
+                    }}
+                  >
+                    <Feather name="plus" size={16} color="#EAEAEA" />
+                    <Text style={styles.manageChannelsBottomBtnText}>Channels</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.manageChannelsBottomBtn, { flex: 1 }]}
+                    activeOpacity={0.7}
+                    onPress={() => {
+                      setChannelListExpanded(false);
+                      setBackupFeedback(null);
+                      setBackupModalVisible(true);
+                    }}
+                  >
+                    <Feather name="repeat" size={15} color="#EAEAEA" />
+                    <Text style={styles.manageChannelsBottomBtnText}>Backup</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
             </View>
           ) : isFeedLoading ? (
@@ -1222,6 +1493,133 @@ export default function App() {
           )}
         </>
       )}
+
+      {/* Export / Import Backup Modal */}
+      <Modal
+        visible={backupModalVisible}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => setBackupModalVisible(false)}
+      >
+        <SafeAreaView style={styles.modalContainer}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>Export & Import</Text>
+            <TouchableOpacity
+              activeOpacity={0.7}
+              onPress={() => setBackupModalVisible(false)}
+            >
+              <Text style={styles.modalDoneText}>Done</Text>
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView
+            contentContainerStyle={styles.backupScrollContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={styles.backupSection}>
+              <Text style={styles.backupSectionTitle}>Export Backup</Text>
+              <Text style={styles.backupSectionSub}>
+                {channels.length} channels · {watchlist.length} watchlist ·{' '}
+                {Object.keys(watchHistory).length} history entries
+              </Text>
+
+              <TouchableOpacity
+                style={styles.primaryActionBtn}
+                activeOpacity={0.8}
+                onPress={handleShareBackup}
+              >
+                <Feather name="share" size={15} color="#000000" />
+                <Text style={styles.primaryActionBtnText}>
+                  Share / Copy Backup
+                </Text>
+              </TouchableOpacity>
+
+              <Text style={styles.backupHintText}>
+                Use Copy, Save to Files, or AirDrop in the share sheet to move
+                your data to another device.
+              </Text>
+
+              <TextInput
+                style={styles.backupPreviewBox}
+                value={backupJsonString}
+                editable={false}
+                multiline
+                selectTextOnFocus
+              />
+            </View>
+
+            <View style={styles.backupSection}>
+              <Text style={styles.backupSectionTitle}>Import Backup</Text>
+              <Text style={styles.backupSectionSub}>
+                Paste a previously exported backup code below.
+              </Text>
+
+              <TextInput
+                style={styles.importInputBox}
+                placeholder='{"version":1,"channels":[...]}'
+                placeholderTextColor="#555"
+                value={importInput}
+                onChangeText={(text) => {
+                  setImportInput(text);
+                  if (backupFeedback) setBackupFeedback(null);
+                }}
+                multiline
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+
+              <View style={styles.importActionsRow}>
+                <TouchableOpacity
+                  style={[
+                    styles.importBtnPrimary,
+                    (!importInput.trim() || importingBackup) &&
+                      styles.addBtnDisabled,
+                  ]}
+                  activeOpacity={0.8}
+                  disabled={!importInput.trim() || importingBackup}
+                  onPress={() => handleImportBackup('MERGE')}
+                >
+                  {importingBackup ? (
+                    <ActivityIndicator size="small" color="#000000" />
+                  ) : (
+                    <Text style={styles.importBtnPrimaryText}>Merge</Text>
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.importBtnSecondary,
+                    (!importInput.trim() || importingBackup) &&
+                      styles.addBtnDisabled,
+                  ]}
+                  activeOpacity={0.8}
+                  disabled={!importInput.trim() || importingBackup}
+                  onPress={() => handleImportBackup('REPLACE')}
+                >
+                  <Text style={styles.importBtnSecondaryText}>Replace</Text>
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.backupHintText}>
+                Merge keeps existing items and adds missing ones. Replace
+                overwrites everything with the backup.
+              </Text>
+
+              {backupFeedback && (
+                <Text
+                  style={
+                    backupFeedback.type === 'error'
+                      ? styles.errorText
+                      : styles.successText
+                  }
+                >
+                  {backupFeedback.text}
+                </Text>
+              )}
+            </View>
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
 
       {/* Watch History Modal */}
       <Modal
@@ -1852,6 +2250,14 @@ const styles = StyleSheet.create({
     borderBottomColor: '#262626',
     marginBottom: 6,
   },
+  playerSectionHidden: {
+    position: 'absolute',
+    top: -9999,
+    left: 0,
+    width: 320,
+    height: 180,
+    opacity: 0,
+  },
   playerSectionFullscreen: {
     flex: 1,
     backgroundColor: '#000000',
@@ -2049,6 +2455,10 @@ const styles = StyleSheet.create({
     color: '#EAEAEA',
     fontWeight: '600',
   },
+  footerButtonsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
   manageChannelsBottomBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2185,6 +2595,111 @@ const styles = StyleSheet.create({
     color: '#EAEAEA',
     fontSize: 15,
     fontWeight: '500',
+  },
+  backupScrollContent: {
+    padding: 18,
+    gap: 24,
+  },
+  backupSection: {
+    backgroundColor: '#111111',
+    borderRadius: 12,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#1A1A1A',
+  },
+  backupSectionTitle: {
+    color: '#EAEAEA',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  backupSectionSub: {
+    color: '#888888',
+    fontSize: 12,
+    marginTop: 4,
+    marginBottom: 14,
+  },
+  primaryActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#EAEAEA',
+    borderRadius: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+  },
+  primaryActionBtnText: {
+    color: '#000000',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  backupHintText: {
+    color: '#666666',
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 10,
+  },
+  backupPreviewBox: {
+    marginTop: 12,
+    backgroundColor: '#0A0A0A',
+    color: '#737373',
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 11,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    maxHeight: 84,
+    borderWidth: 1,
+    borderColor: '#181818',
+  },
+  importInputBox: {
+    backgroundColor: '#0A0A0A',
+    color: '#EAEAEA',
+    borderRadius: 10,
+    padding: 12,
+    fontSize: 12,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    minHeight: 100,
+    maxHeight: 150,
+    textAlignVertical: 'top',
+    borderWidth: 1,
+    borderColor: '#1E1E1E',
+  },
+  importActionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 12,
+  },
+  importBtnPrimary: {
+    flex: 1,
+    backgroundColor: '#EAEAEA',
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  importBtnPrimaryText: {
+    color: '#000000',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  importBtnSecondary: {
+    flex: 1,
+    backgroundColor: '#1C1C1C',
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  importBtnSecondaryText: {
+    color: '#EAEAEA',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  successText: {
+    color: '#7BC47F',
+    fontSize: 13,
+    marginTop: 10,
+    lineHeight: 18,
   },
   historyFilterBar: {
     flexDirection: 'row',
@@ -2418,7 +2933,8 @@ const styles = StyleSheet.create({
   errorText: {
     color: '#D47272',
     fontSize: 13,
-    marginTop: 8,
+    marginTop: 10,
+    lineHeight: 18,
   },
   channelList: {
     padding: 18,
