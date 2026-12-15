@@ -63,6 +63,7 @@ export default function App() {
     useState<ChannelContinuationState | null>(null);
   const [loadingChannelPage, setLoadingChannelPage] = useState(false);
   const [loadingMoreVideos, setLoadingMoreVideos] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
   const [activeVideo, setActiveVideo] = useState<FeedVideoItem | null>(null);
   const [initialStartSec, setInitialStartSec] = useState<number>(0);
@@ -165,6 +166,7 @@ export default function App() {
     setLoadingChannelPage(true);
     setChannelVideos([]);
     setChannelContinuation(null);
+    setLoadMoreError(null);
     try {
       const page = await fetchChannelVideosPage(channel);
       setChannelVideos(page.videos);
@@ -184,6 +186,7 @@ export default function App() {
       setChannelVideos([]);
       setChannelContinuation(null);
       setLoadingChannelPage(false);
+      setLoadMoreError(null);
       return;
     }
     loadSingleChannelPage(selectedChannelObj);
@@ -194,6 +197,7 @@ export default function App() {
       return;
     }
     setLoadingMoreVideos(true);
+    setLoadMoreError(null);
     try {
       const nextPage = await fetchMoreChannelVideos(
         selectedChannelObj,
@@ -205,8 +209,8 @@ export default function App() {
         return [...prev, ...uniqueNew];
       });
       setChannelContinuation(nextPage.continuation);
-    } catch {
-      // Keep existing list intact
+    } catch (err: any) {
+      setLoadMoreError(err?.message ?? 'Could not load more videos.');
     } finally {
       setLoadingMoreVideos(false);
     }
@@ -724,6 +728,9 @@ export default function App() {
                   )}
                 </TouchableOpacity>
               )}
+              {loadMoreError && (
+                <Text style={styles.errorText}>{loadMoreError}</Text>
+              )}
               {watchedCount > 0 ? (
                 <TouchableOpacity
                   style={styles.subtleActionBtn}
@@ -770,6 +777,10 @@ export default function App() {
                         <Text style={styles.loadMoreBtnText}>Load more</Text>
                       )}
                     </TouchableOpacity>
+                  )}
+
+                  {loadMoreError && (
+                    <Text style={styles.errorText}>{loadMoreError}</Text>
                   )}
 
                   {watchedCount > 0 && (
