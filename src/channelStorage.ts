@@ -13,9 +13,15 @@ export interface FeedVideoItem {
   thumbnail: string;
 }
 
+export interface WatchlistVideoItem extends FeedVideoItem {
+  addedAt: number;
+}
+
 export interface HistoryVideoMeta extends FeedVideoItem {
   lastWatchedAt: number;
 }
+
+export type DefaultHomeView = 'WATCHLIST' | 'ALL';
 
 export interface ChannelSearchResult {
   channelId: string;
@@ -39,6 +45,8 @@ export interface ChannelPageResult {
 
 const DEFAULT_STORAGE_KEY = 'simpletube_channels_v1';
 const HISTORY_META_STORAGE_KEY = 'simpletube_history_meta_v1';
+const WATCHLIST_STORAGE_KEY = 'simpletube_watchlist_v1';
+const DEFAULT_HOME_STORAGE_KEY = 'simpletube_default_home_v1';
 let resolvedStorageKey: string | null = null;
 
 const DESKTOP_UA =
@@ -88,7 +96,11 @@ export async function loadChannels(): Promise<Channel[]> {
     const candidateKeys = [
       DEFAULT_STORAGE_KEY,
       ...allKeys.filter(
-        (k) => !k.toLowerCase().includes('watch') && k !== HISTORY_META_STORAGE_KEY
+        (k) =>
+          !k.toLowerCase().includes('watch') &&
+          k !== HISTORY_META_STORAGE_KEY &&
+          k !== WATCHLIST_STORAGE_KEY &&
+          k !== DEFAULT_HOME_STORAGE_KEY
       ),
     ];
 
@@ -123,6 +135,84 @@ export async function saveChannels(channels: Channel[]): Promise<Channel[]> {
 export async function resetDefaultChannels(): Promise<Channel[]> {
   const defaults = getDefaultChannels();
   return saveChannels(defaults);
+}
+
+export async function loadDefaultHome(): Promise<DefaultHomeView> {
+  try {
+    const raw = await AsyncStorage.getItem(DEFAULT_HOME_STORAGE_KEY);
+    if (raw === 'ALL' || raw === 'WATCHLIST') {
+      return raw;
+    }
+  } catch {
+    // Fallback to Watchlist
+  }
+  return 'WATCHLIST';
+}
+
+export async function saveDefaultHome(
+  view: DefaultHomeView
+): Promise<DefaultHomeView> {
+  try {
+    await AsyncStorage.setItem(DEFAULT_HOME_STORAGE_KEY, view);
+  } catch {
+    // Ignore storage errors
+  }
+  return view;
+}
+
+export async function loadWatchlist(): Promise<WatchlistVideoItem[]> {
+  try {
+    const raw = await AsyncStorage.getItem(WATCHLIST_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          typeof item.videoId === 'string' &&
+          typeof item.title === 'string'
+      );
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return [];
+}
+
+export async function saveWatchlist(
+  items: WatchlistVideoItem[]
+): Promise<WatchlistVideoItem[]> {
+  try {
+    await AsyncStorage.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore storage errors
+  }
+  return items;
+}
+
+export async function toggleWatchlistItem(
+  video: FeedVideoItem
+): Promise<WatchlistVideoItem[]> {
+  const current = await loadWatchlist();
+  const exists = current.some((item) => item.videoId === video.videoId);
+  if (exists) {
+    const next = current.filter((item) => item.videoId !== video.videoId);
+    return saveWatchlist(next);
+  }
+  const newItem: WatchlistVideoItem = {
+    videoId: video.videoId,
+    title: video.title,
+    channelName: video.channelName,
+    channelId: video.channelId,
+    published: video.published,
+    publishedText: video.publishedText,
+    thumbnail:
+      video.thumbnail ||
+      `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`,
+    addedAt: Date.now(),
+  };
+  return saveWatchlist([newItem, ...current]);
 }
 
 export async function loadHistoryMeta(): Promise<Record<string, HistoryVideoMeta>> {
@@ -329,7 +419,7 @@ export async function fetchChannelVideosPage(
   const html = await response.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
   );
   if (!initialData) {
     throw new Error('Could not parse channel data');
@@ -597,7 +687,7 @@ export async function searchYouTubeChannels(
   const html = await res.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
   );
   if (!initialData) return [];
 
