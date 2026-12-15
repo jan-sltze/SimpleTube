@@ -17,7 +17,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { Channel } from './src/channels';
 import {
@@ -46,7 +46,6 @@ import {
   formatTimestamp,
   loadWatchHistory,
   saveWatchProgress,
-  toggleWatchedState,
   WatchHistoryMap,
 } from './src/watchHistory';
 
@@ -508,25 +507,6 @@ export default function App() {
     `);
   };
 
-  const handleToggleWatched = async (videoId: string, videoItem?: FeedVideoItem) => {
-    const updated = await toggleWatchedState(videoId);
-    setWatchHistory(updated);
-
-    const knownItem =
-      videoItem ??
-      historyMeta[videoId] ??
-      watchlist.find((v) => v.videoId === videoId) ??
-      videos.find((v) => v.videoId === videoId) ??
-      channelVideos.find((v) => v.videoId === videoId) ??
-      previewVideos.find((v) => v.videoId === videoId) ??
-      (activeVideo?.videoId === videoId ? activeVideo : undefined);
-
-    if (knownItem && updated[videoId]?.watched) {
-      const updatedMeta = await upsertHistoryMeta(knownItem);
-      setHistoryMeta(updatedMeta);
-    }
-  };
-
   const playerHtml = useMemo(() => {
     if (!activeVideo) return '';
     return `
@@ -871,18 +851,15 @@ export default function App() {
 
                 <View style={styles.activeRightActions}>
                   <TouchableOpacity
-                    style={[
-                      styles.nowPlayingActionBtn,
-                      isActiveInWatchlist && styles.nowPlayingActionBtnActive,
-                    ]}
+                    style={styles.nowPlayingActionBtn}
                     activeOpacity={0.65}
                     hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
                     onPress={() => handleToggleWatchlist(activeVideo)}
                   >
-                    <Feather
-                      name="bookmark"
+                    <Ionicons
+                      name={isActiveInWatchlist ? 'bookmark' : 'bookmark-outline'}
                       size={15}
-                      color={isActiveInWatchlist ? '#F2F2F2' : '#8E8E8E'}
+                      color={isActiveInWatchlist ? '#A3A3A3' : '#737373'}
                     />
                   </TouchableOpacity>
 
@@ -1226,36 +1203,18 @@ export default function App() {
 
                     <Image source={{ uri: item.thumbnail }} style={styles.thumbnail} />
 
-                    <View style={styles.cardRightActions}>
-                      <TouchableOpacity
-                        style={[
-                          styles.cardIconBtn,
-                          isBookmarked && styles.cardIconBtnBookmarked,
-                        ]}
-                        activeOpacity={0.6}
-                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                        onPress={() => handleToggleWatchlist(item)}
-                      >
-                        <Feather
-                          name="bookmark"
-                          size={15}
-                          color={isBookmarked ? '#EAEAEA' : '#525252'}
-                        />
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={styles.cardIconBtn}
-                        activeOpacity={0.6}
-                        hitSlop={{ top: 8, bottom: 8, left: 6, right: 10 }}
-                        onPress={() => handleToggleWatched(item.videoId, item)}
-                      >
-                        <Feather
-                          name={isWatched ? 'rotate-ccw' : 'check'}
-                          size={16}
-                          color={isWatched ? '#737373' : '#525252'}
-                        />
-                      </TouchableOpacity>
-                    </View>
+                    <TouchableOpacity
+                      style={styles.bookmarkBtn}
+                      activeOpacity={0.6}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                      onPress={() => handleToggleWatchlist(item)}
+                    >
+                      <Ionicons
+                        name={isBookmarked ? 'bookmark' : 'bookmark-outline'}
+                        size={17}
+                        color={isBookmarked ? '#9E9E9E' : '#525252'}
+                      />
+                    </TouchableOpacity>
                   </TouchableOpacity>
                 );
               }}
@@ -1399,36 +1358,18 @@ export default function App() {
                     style={styles.searchVideoThumb}
                   />
 
-                  <View style={styles.cardRightActions}>
-                    <TouchableOpacity
-                      style={[
-                        styles.cardIconBtn,
-                        isBookmarked && styles.cardIconBtnBookmarked,
-                      ]}
-                      activeOpacity={0.6}
-                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                      onPress={() => handleToggleWatchlist(item)}
-                    >
-                      <Feather
-                        name="bookmark"
-                        size={15}
-                        color={isBookmarked ? '#EAEAEA' : '#525252'}
-                      />
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={styles.cardIconBtn}
-                      activeOpacity={0.6}
-                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 10 }}
-                      onPress={() => handleToggleWatched(item.videoId, item)}
-                    >
-                      <Feather
-                        name={isWatched ? 'rotate-ccw' : 'check'}
-                        size={16}
-                        color={isWatched ? '#737373' : '#525252'}
-                      />
-                    </TouchableOpacity>
-                  </View>
+                  <TouchableOpacity
+                    style={styles.bookmarkBtn}
+                    activeOpacity={0.6}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    onPress={() => handleToggleWatchlist(item)}
+                  >
+                    <Ionicons
+                      name={isBookmarked ? 'bookmark' : 'bookmark-outline'}
+                      size={17}
+                      color={isBookmarked ? '#9E9E9E' : '#525252'}
+                    />
+                  </TouchableOpacity>
                 </TouchableOpacity>
               );
             }}
@@ -1579,18 +1520,15 @@ export default function App() {
                       </Text>
                     </View>
                     <TouchableOpacity
-                      style={[
-                        styles.cardIconBtn,
-                        isBookmarked && styles.cardIconBtnBookmarked,
-                      ]}
+                      style={styles.bookmarkBtn}
                       activeOpacity={0.6}
-                      hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                       onPress={() => handleToggleWatchlist(item)}
                     >
-                      <Feather
-                        name="bookmark"
-                        size={15}
-                        color={isBookmarked ? '#EAEAEA' : '#525252'}
+                      <Ionicons
+                        name={isBookmarked ? 'bookmark' : 'bookmark-outline'}
+                        size={17}
+                        color={isBookmarked ? '#9E9E9E' : '#525252'}
                       />
                     </TouchableOpacity>
                   </TouchableOpacity>
@@ -1668,18 +1606,15 @@ export default function App() {
                           </Text>
                         </View>
                         <TouchableOpacity
-                          style={[
-                            styles.cardIconBtn,
-                            isBookmarked && styles.cardIconBtnBookmarked,
-                          ]}
+                          style={styles.bookmarkBtn}
                           activeOpacity={0.6}
-                          hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                           onPress={() => handleToggleWatchlist(item)}
                         >
-                          <Feather
-                            name="bookmark"
-                            size={15}
-                            color={isBookmarked ? '#EAEAEA' : '#525252'}
+                          <Ionicons
+                            name={isBookmarked ? 'bookmark' : 'bookmark-outline'}
+                            size={17}
+                            color={isBookmarked ? '#9E9E9E' : '#525252'}
                           />
                         </TouchableOpacity>
                       </TouchableOpacity>
@@ -2016,9 +1951,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  nowPlayingActionBtnActive: {
-    backgroundColor: '#303030',
-  },
   fullPageChannelPanel: {
     flex: 1,
     backgroundColor: '#000000',
@@ -2201,27 +2133,17 @@ const styles = StyleSheet.create({
     backgroundColor: '#A3A3A3',
   },
   thumbnail: {
-    width: 126,
-    height: 71,
+    width: 132,
+    height: 74,
     borderRadius: 6,
     backgroundColor: '#111111',
     opacity: 0.88,
   },
-  cardRightActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingLeft: 8,
-    gap: 2,
-  },
-  cardIconBtn: {
-    width: 28,
-    height: 32,
-    borderRadius: 7,
+  bookmarkBtn: {
+    paddingLeft: 12,
+    paddingVertical: 10,
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  cardIconBtnBookmarked: {
-    backgroundColor: '#1A1A1A',
   },
   listFooter: {
     paddingVertical: 20,
