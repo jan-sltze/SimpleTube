@@ -24,6 +24,7 @@ export interface ChannelContinuationState {
   apiKey: string;
   clientVersion: string;
   visitorData?: string;
+  rolloutToken?: string;
   token: string | null;
 }
 
@@ -127,6 +128,14 @@ function extractText(node: any): string {
   return '';
 }
 
+function decodeEscapedString(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  return value
+    .replace(/\\u003d/gi, '=')
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\\//g, '/');
+}
+
 function relativeTimeToIso(rel: string): string {
   const now = Date.now();
   const match = rel
@@ -198,9 +207,12 @@ function parseGridItems(
   let nextToken: string | null = null;
 
   for (const item of items) {
-    const vr = item?.richItemRenderer?.content?.videoRenderer;
+    const vr =
+      item?.richItemRenderer?.content?.videoRenderer ??
+      item?.gridVideoRenderer ??
+      item?.videoRenderer;
+
     if (vr && typeof vr.videoId === 'string') {
-      // Skip unplayable upcoming premieres
       if (vr.upcomingEventData) continue;
 
       const title = extractText(vr.title).trim();
@@ -245,19 +257,38 @@ export async function fetchChannelVideosPage(
   const html = await response.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
   );
   if (!initialData) {
     throw new Error('Could not parse channel data');
   }
 
+  const ytcfg = extractJsonObject(html, /ytcfg\.set\s*\(\s*\{/);
+
   const apiKey =
-    html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1] ?? '';
+    ytcfg?.INNERTUBE_API_KEY ??
+    decodeEscapedString(
+      html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1]
+    ) ??
+    '';
+
   const clientVersion =
-    html.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/)?.[1] ??
+    ytcfg?.INNERTUBE_CLIENT_VERSION ??
+    ytcfg?.INNERTUBE_CONTEXT?.client?.clientVersion ??
+    decodeEscapedString(
+      html.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/)?.[1]
+    ) ??
     '2.20250101.00.00';
+
   const visitorData =
-    html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/)?.[1] ?? undefined;
+    initialData?.responseContext?.visitorData ??
+    ytcfg?.VISITOR_DATA ??
+    ytcfg?.INNERTUBE_CONTEXT?.client?.visitorData ??
+    decodeEscapedString(html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/)?.[1]);
+
+  const rolloutToken =
+    ytcfg?.INNERTUBE_CONTEXT?.client?.rolloutToken ??
+    decodeEscapedString(html.match(/"rolloutToken"\s*:\s*"([^"]+)"/)?.[1]);
 
   const tabs: any[] =
     initialData?.contents?.twoColumnBrowseResultsRenderer?.tabs ?? [];
@@ -284,6 +315,7 @@ export async function fetchChannelVideosPage(
             apiKey,
             clientVersion,
             visitorData,
+            rolloutToken,
             token: nextToken,
           }
         : null,
@@ -326,6 +358,9 @@ export async function fetchMoreChannelVideos(
           gl: 'US',
           ...(continuation.visitorData
             ? { visitorData: continuation.visitorData }
+            : {}),
+          ...(continuation.rolloutToken
+            ? { rolloutToken: continuation.rolloutToken }
             : {}),
         },
       },
@@ -410,7 +445,6 @@ export async function resolveChannelFromInput(input: string): Promise<Channel> {
     throw new Error('Please enter a YouTube link, @handle, or UC channel ID.');
   }
 
-  // Direct UC channel ID
   if (/^UC[\w-]{22}$/.test(trimmed)) {
     const rssRes = await fetch(
       `https://www.youtube.com/feeds/videos.xml?channel_id=${trimmed}`
@@ -478,7 +512,7 @@ export async function searchYouTubeChannels(
   const html = await res.text();
   const initialData = extractJsonObject(
     html,
-    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
+    /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*\{/
   );
   if (!initialData) return [];
 
