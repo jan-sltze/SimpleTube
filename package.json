@@ -8,6 +8,7 @@
     "ios": "expo start --ios"
   },
   "dependencies": {
+    "@expo/vector-icons": "*",
     "@react-native-async-storage/async-storage": "*",
     "expo": "~58.0.0",
     "expo-updates": "*",
