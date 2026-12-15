@@ -1,354 +1,506 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { XMLParser } from 'fast-xml-parser';
-import { ALLOWED_CHANNELS, Channel, toLongFormPlaylistId } from './channels';
-
-const CHANNELS_STORAGE_KEY = '@simpletube_channels_v1';
+import * as ChannelsModule from './channels';
+import type { Channel } from './channels';
 
 export interface FeedVideoItem {
   videoId: string;
   title: string;
   channelName: string;
+  channelId?: string;
   published: string;
+  publishedText?: string;
   thumbnail: string;
 }
 
 export interface ChannelSearchResult {
   channelId: string;
   name: string;
-  subtitle: string;
-  avatar: string | null;
+  avatar?: string;
+  subtitle?: string;
 }
 
-const YOUTUBE_HEADERS = {
-  'User-Agent':
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+export interface ChannelContinuationState {
+  apiKey: string;
+  clientVersion: string;
+  visitorData?: string;
+  token: string | null;
+}
+
+export interface ChannelPageResult {
+  videos: FeedVideoItem[];
+  continuation: ChannelContinuationState | null;
+}
+
+const DEFAULT_STORAGE_KEY = 'simpletube_channels_v1';
+let resolvedStorageKey: string | null = null;
+
+const DESKTOP_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const YOUTUBE_HEADERS: Record<string, string> = {
+  'User-Agent': DESKTOP_UA,
   'Accept-Language': 'en-US,en;q=0.9',
-  Cookie: 'CONSENT=PENDING+987; SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmRlIAEaBgiA_LyaBg',
+  Cookie:
+    'CONSENT=YES+cb.20210328-17-p0.en+FX+999; SOCS=CAESHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg',
 };
 
-function getInitialChannels(): Channel[] {
-  return ALLOWED_CHANNELS.filter(
-    (c) => c.channelId.startsWith('UC') && !c.channelId.includes('HIER_')
+function getDefaultChannels(): Channel[] {
+  const mod = ChannelsModule as any;
+  const list = mod.DEFAULT_CHANNELS ?? mod.CHANNELS ?? mod.default;
+  if (Array.isArray(list)) {
+    return list.map((c: Channel) => ({ name: c.name, channelId: c.channelId }));
+  }
+  return [];
+}
+
+function isValidChannelArray(value: unknown): value is Channel[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        typeof (item as Channel).name === 'string' &&
+        typeof (item as Channel).channelId === 'string' &&
+        (item as Channel).channelId.startsWith('UC')
+    )
   );
 }
 
 export async function loadChannels(): Promise<Channel[]> {
   try {
-    const raw = await AsyncStorage.getItem(CHANNELS_STORAGE_KEY);
-    if (raw !== null) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed as Channel[];
+    if (resolvedStorageKey) {
+      const raw = await AsyncStorage.getItem(resolvedStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (isValidChannelArray(parsed)) return parsed;
       }
     }
-    const initial = getInitialChannels();
-    await AsyncStorage.setItem(CHANNELS_STORAGE_KEY, JSON.stringify(initial));
-    return initial;
+
+    const allKeys = await AsyncStorage.getAllKeys();
+    const candidateKeys = [
+      DEFAULT_STORAGE_KEY,
+      ...allKeys.filter((k) => !k.toLowerCase().includes('watch')),
+    ];
+
+    for (const key of candidateKeys) {
+      const raw = await AsyncStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (isValidChannelArray(parsed)) {
+          resolvedStorageKey = key;
+          return parsed;
+        }
+      } catch {
+        // Ignore non-JSON keys
+      }
+    }
   } catch {
-    return getInitialChannels();
+    // Fallback to defaults
   }
+
+  resolvedStorageKey = DEFAULT_STORAGE_KEY;
+  return getDefaultChannels();
 }
 
 export async function saveChannels(channels: Channel[]): Promise<Channel[]> {
-  await AsyncStorage.setItem(CHANNELS_STORAGE_KEY, JSON.stringify(channels));
+  const key = resolvedStorageKey ?? DEFAULT_STORAGE_KEY;
+  resolvedStorageKey = key;
+  await AsyncStorage.setItem(key, JSON.stringify(channels));
   return channels;
 }
 
 export async function resetDefaultChannels(): Promise<Channel[]> {
-  const initial = getInitialChannels();
-  return saveChannels(initial);
+  const defaults = getDefaultChannels();
+  return saveChannels(defaults);
 }
 
-export async function fetchVideosForChannel(channel: Channel): Promise<FeedVideoItem[]> {
-  try {
-    const parser = new XMLParser({
-      ignoreAttributes: false,
-      isArray: (name) => name === 'entry',
-    });
+function extractText(node: any): string {
+  if (!node) return '';
+  if (typeof node === 'string') return node;
+  if (typeof node.simpleText === 'string') return node.simpleText;
+  if (Array.isArray(node.runs)) {
+    return node.runs.map((r: any) => r?.text ?? '').join('');
+  }
+  return '';
+}
 
-    const playlistId = toLongFormPlaylistId(channel.channelId);
-    let res = await fetch(
-      `https://www.youtube.com/feeds/videos.xml?playlist_id=${playlistId}`
-    );
+function relativeTimeToIso(rel: string): string {
+  const now = Date.now();
+  const match = rel
+    .toLowerCase()
+    .match(/(\d+)\s+(second|minute|hour|day|week|month|year)s?\s+ago/);
+  if (!match) return new Date(now).toISOString();
 
-    if (!res.ok) {
-      res = await fetch(
-        `https://www.youtube.com/feeds/videos.xml?channel_id=${channel.channelId}`
-      );
+  const amount = Number(match[1]) || 1;
+  const unit = match[2];
+  const msMap: Record<string, number> = {
+    second: 1000,
+    minute: 60 * 1000,
+    hour: 3600 * 1000,
+    day: 86400 * 1000,
+    week: 7 * 86400 * 1000,
+    month: 30 * 86400 * 1000,
+    year: 365 * 86400 * 1000,
+  };
+  return new Date(now - amount * (msMap[unit] ?? 86400 * 1000)).toISOString();
+}
+
+function extractJsonObject(html: string, markerRegex: RegExp): any | null {
+  const match = markerRegex.exec(html);
+  if (!match) return null;
+  const startIdx = html.indexOf('{', match.index + match[0].length - 1);
+  if (startIdx === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escapeNext = false;
+
+  for (let i = startIdx; i < html.length; i++) {
+    const ch = html[i];
+    if (escapeNext) {
+      escapeNext = false;
+      continue;
     }
-    if (!res.ok) return [];
+    if (ch === '\\' && inString) {
+      escapeNext = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (!inString) {
+      if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          try {
+            return JSON.parse(html.slice(startIdx, i + 1));
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
 
-    const xml = await res.text();
+function parseGridItems(
+  items: any[],
+  channel: Channel
+): { videos: FeedVideoItem[]; nextToken: string | null } {
+  const videos: FeedVideoItem[] = [];
+  let nextToken: string | null = null;
+
+  for (const item of items) {
+    const vr = item?.richItemRenderer?.content?.videoRenderer;
+    if (vr && typeof vr.videoId === 'string') {
+      // Skip unplayable upcoming premieres
+      if (vr.upcomingEventData) continue;
+
+      const title = extractText(vr.title).trim();
+      const publishedText = extractText(vr.publishedTimeText).trim();
+      if (!title) continue;
+
+      videos.push({
+        videoId: vr.videoId,
+        title,
+        channelName: channel.name,
+        channelId: channel.channelId,
+        published: publishedText
+          ? relativeTimeToIso(publishedText)
+          : new Date().toISOString(),
+        publishedText: publishedText || undefined,
+        thumbnail: `https://i.ytimg.com/vi/${vr.videoId}/hqdefault.jpg`,
+      });
+      continue;
+    }
+
+    const token =
+      item?.continuationItemRenderer?.continuationEndpoint?.continuationCommand
+        ?.token;
+    if (typeof token === 'string' && token.length > 0) {
+      nextToken = token;
+    }
+  }
+
+  return { videos, nextToken };
+}
+
+export async function fetchChannelVideosPage(
+  channel: Channel
+): Promise<ChannelPageResult> {
+  const url = `https://www.youtube.com/channel/${channel.channelId}/videos?hl=en&gl=US`;
+  const response = await fetch(url, { headers: YOUTUBE_HEADERS });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+
+  const html = await response.text();
+  const initialData = extractJsonObject(
+    html,
+    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
+  );
+  if (!initialData) {
+    throw new Error('Could not parse channel data');
+  }
+
+  const apiKey =
+    html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1] ?? '';
+  const clientVersion =
+    html.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/)?.[1] ??
+    '2.20250101.00.00';
+  const visitorData =
+    html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/)?.[1] ?? undefined;
+
+  const tabs: any[] =
+    initialData?.contents?.twoColumnBrowseResultsRenderer?.tabs ?? [];
+  const videosTab =
+    tabs.find(
+      (t) =>
+        t?.tabRenderer?.selected === true ||
+        t?.tabRenderer?.title === 'Videos' ||
+        t?.tabRenderer?.endpoint?.commandMetadata?.webCommandMetadata?.url?.endsWith(
+          '/videos'
+        )
+    ) ?? tabs[1];
+
+  const gridContents: any[] =
+    videosTab?.tabRenderer?.content?.richGridRenderer?.contents ?? [];
+
+  const { videos, nextToken } = parseGridItems(gridContents, channel);
+
+  return {
+    videos,
+    continuation:
+      apiKey && nextToken
+        ? {
+            apiKey,
+            clientVersion,
+            visitorData,
+            token: nextToken,
+          }
+        : null,
+  };
+}
+
+export async function fetchMoreChannelVideos(
+  channel: Channel,
+  continuation: ChannelContinuationState
+): Promise<ChannelPageResult> {
+  if (!continuation.token || !continuation.apiKey) {
+    return { videos: [], continuation: null };
+  }
+
+  const endpoint = `https://www.youtube.com/youtubei/v1/browse?key=${encodeURIComponent(
+    continuation.apiKey
+  )}&prettyPrint=false`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': DESKTOP_UA,
+      'Accept-Language': 'en-US,en;q=0.9',
+      ...(continuation.visitorData
+        ? { 'X-Goog-Visitor-Id': continuation.visitorData }
+        : {}),
+    },
+    body: JSON.stringify({
+      context: {
+        client: {
+          clientName: 'WEB',
+          clientVersion: continuation.clientVersion,
+          hl: 'en',
+          gl: 'US',
+          ...(continuation.visitorData
+            ? { visitorData: continuation.visitorData }
+            : {}),
+        },
+      },
+      continuation: continuation.token,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+  const actions: any[] = data?.onResponseReceivedActions ?? [];
+  const continuationItems: any[] = [];
+
+  for (const action of actions) {
+    const items =
+      action?.appendContinuationItemsAction?.continuationItems ??
+      action?.reloadContinuationItemsCommand?.continuationItems;
+    if (Array.isArray(items)) {
+      continuationItems.push(...items);
+    }
+  }
+
+  const { videos, nextToken } = parseGridItems(continuationItems, channel);
+
+  return {
+    videos,
+    continuation: nextToken
+      ? {
+          ...continuation,
+          token: nextToken,
+        }
+      : null,
+  };
+}
+
+export async function fetchVideosForChannel(
+  channel: Channel
+): Promise<FeedVideoItem[]> {
+  try {
+    const url = `https://www.youtube.com/feeds/videos.xml?channel_id=${channel.channelId}`;
+    const response = await fetch(url);
+    if (!response.ok) return [];
+
+    const xml = await response.text();
+    const parser = new XMLParser({ ignoreAttributes: false });
     const parsed = parser.parse(xml);
-    const entries = parsed?.feed?.entry ?? [];
+    const entries = parsed?.feed?.entry;
+    if (!entries) return [];
 
-    return entries
-      .map((entry: any): FeedVideoItem => {
-        const videoId = String(entry['yt:videoId'] ?? '');
+    const list = Array.isArray(entries) ? entries : [entries];
+    return list
+      .map((entry: any) => {
+        const videoId = String(entry['yt:videoId'] ?? '').trim();
+        if (!videoId) return null;
         return {
           videoId,
-          title: String(entry.title ?? 'Untitled'),
+          title: String(entry.title ?? '').trim(),
           channelName: channel.name,
+          channelId: channel.channelId,
           published: String(entry.published ?? ''),
           thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-        };
+        } as FeedVideoItem;
       })
-      .filter((v: FeedVideoItem) => v.videoId.length > 0);
+      .filter((item): item is FeedVideoItem => Boolean(item && item.title));
   } catch {
     return [];
   }
 }
 
-async function fetchChannelTitleFromRss(channelId: string): Promise<string | null> {
-  try {
-    const res = await fetch(
-      `https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`
+export async function resolveChannelFromInput(input: string): Promise<Channel> {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    throw new Error('Please enter a YouTube link, @handle, or UC channel ID.');
+  }
+
+  // Direct UC channel ID
+  if (/^UC[\w-]{22}$/.test(trimmed)) {
+    const rssRes = await fetch(
+      `https://www.youtube.com/feeds/videos.xml?channel_id=${trimmed}`
     );
-    if (!res.ok) return null;
-    const xml = await res.text();
+    if (!rssRes.ok) {
+      throw new Error('Could not find a channel with that ID.');
+    }
+    const xml = await rssRes.text();
     const parser = new XMLParser({ ignoreAttributes: false });
     const parsed = parser.parse(xml);
-    const title = parsed?.feed?.title;
-    return typeof title === 'string' && title.trim().length > 0 ? title.trim() : null;
-  } catch {
-    return null;
+    const title =
+      parsed?.feed?.author?.name ?? parsed?.feed?.title ?? trimmed;
+    return { name: String(title).trim(), channelId: trimmed };
   }
-}
 
-function normalizeYouTubeUrl(input: string): string {
-  const trimmed = input.trim();
+  let targetUrl = trimmed;
   if (trimmed.startsWith('@')) {
-    return `https://www.youtube.com/${trimmed}`;
-  }
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return `https://${trimmed}`;
-  }
-  return trimmed;
-}
-
-function extractChannelIdFromHtml(html: string): string | null {
-  const patterns = [
-    /"externalId"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"/,
-    /"channelId"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"/,
-    /<meta\s+itemprop="identifier"\s+content="(UC[a-zA-Z0-9_-]{22})"/i,
-    /https:\/\/www\.youtube\.com\/channel\/(UC[a-zA-Z0-9_-]{22})/,
-  ];
-
-  for (const regex of patterns) {
-    const match = html.match(regex);
-    if (match?.[1]) {
-      return match[1];
-    }
-  }
-  return null;
-}
-
-export async function resolveChannelFromInput(rawInput: string): Promise<Channel> {
-  const trimmed = rawInput.trim();
-  if (!trimmed) {
-    throw new Error('Please enter a YouTube link, @handle, or channel ID.');
+    targetUrl = `https://www.youtube.com/${trimmed}`;
+  } else if (!/^https?:\/\//i.test(trimmed)) {
+    targetUrl = `https://www.youtube.com/@${trimmed}`;
   }
 
-  let channelId: string | null = null;
-
-  const directMatch = trimmed.match(/(?:^|\/channel\/)(UC[a-zA-Z0-9_-]{22})(?:[/?#&]|$)/);
-  if (directMatch?.[1]) {
-    channelId = directMatch[1];
-  } else {
-    const targetUrl = normalizeYouTubeUrl(trimmed);
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(targetUrl);
-    } catch {
-      throw new Error('Invalid link. Example: https://www.youtube.com/@Kurzgesagt');
-    }
-
-    const host = parsedUrl.hostname.replace(/^www\./, '').toLowerCase();
-    if (host !== 'youtube.com' && host !== 'm.youtube.com' && host !== 'youtu.be') {
-      throw new Error('Please enter a valid YouTube link.');
-    }
-
-    const response = await fetch(targetUrl, { headers: YOUTUBE_HEADERS });
-    if (!response.ok) {
-      throw new Error('Could not load YouTube page.');
-    }
-
-    const html = await response.text();
-    channelId = extractChannelIdFromHtml(html);
+  const res = await fetch(targetUrl, { headers: YOUTUBE_HEADERS });
+  if (!res.ok) {
+    throw new Error('Could not load that YouTube URL.');
   }
+  const html = await res.text();
+
+  const channelId =
+    html.match(
+      /<link[^>]+rel="canonical"[^>]+href="https:\/\/www\.youtube\.com\/channel\/(UC[\w-]{22})"/
+    )?.[1] ??
+    html.match(/"channelId"\s*:\s*"(UC[\w-]{22})"/)?.[1] ??
+    html.match(/"externalId"\s*:\s*"(UC[\w-]{22})"/)?.[1];
 
   if (!channelId) {
-    throw new Error(
-      'Could not find channel ID. Try the direct channel link (youtube.com/@Name).'
-    );
+    throw new Error('No YouTube channel ID found at that link.');
   }
 
-  const name = await fetchChannelTitleFromRss(channelId);
-  if (!name) {
-    throw new Error('No valid YouTube feed found for this channel ID.');
-  }
+  const rawName =
+    html.match(/<meta[^>]+property="og:title"[^>]+content="([^"]+)"/)?.[1] ??
+    html.match(/"author"\s*:\s*"([^"]+)"/)?.[1] ??
+    channelId;
 
-  return { name, channelId };
-}
+  const cleanName = rawName
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
 
-function extractYtInitialData(html: string): any | null {
-  const markers = [
-    'var ytInitialData = ',
-    'window["ytInitialData"] = ',
-    'ytInitialData = ',
-  ];
-  let startIdx = -1;
-  for (const marker of markers) {
-    const idx = html.indexOf(marker);
-    if (idx !== -1) {
-      startIdx = html.indexOf('{', idx + marker.length);
-      break;
-    }
-  }
-  if (startIdx === -1) return null;
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-
-  for (let i = startIdx; i < html.length; i++) {
-    const ch = html[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth++;
-    } else if (ch === '}') {
-      depth--;
-      if (depth === 0) {
-        try {
-          return JSON.parse(html.slice(startIdx, i + 1));
-        } catch {
-          return null;
-        }
-      }
-    }
-  }
-  return null;
-}
-
-function collectChannelsFromTree(
-  node: any,
-  results: ChannelSearchResult[],
-  seen: Set<string>
-): void {
-  if (!node || typeof node !== 'object' || results.length >= 15) return;
-
-  if (node.channelRenderer) {
-    const cr = node.channelRenderer;
-    const channelId = String(cr.channelId ?? '');
-    const name =
-      cr.title?.simpleText ??
-      (Array.isArray(cr.title?.runs)
-        ? cr.title.runs.map((r: any) => r.text).join('')
-        : '');
-
-    if (channelId.startsWith('UC') && name && !seen.has(channelId)) {
-      seen.add(channelId);
-
-      const subText =
-        cr.subscriberCountText?.simpleText ??
-        cr.subscriberCountText?.runs?.map((r: any) => r.text).join('') ??
-        '';
-      const vidText =
-        cr.videoCountText?.simpleText ??
-        cr.videoCountText?.runs?.map((r: any) => r.text).join('') ??
-        '';
-      const subtitle = [subText, vidText].filter(Boolean).join(' · ');
-
-      const thumbs = cr.thumbnail?.thumbnails;
-      let avatar: string | null = null;
-      if (Array.isArray(thumbs) && thumbs.length > 0) {
-        const rawUrl = String(thumbs[thumbs.length - 1]?.url ?? thumbs[0]?.url ?? '');
-        if (rawUrl.startsWith('//')) {
-          avatar = `https:${rawUrl}`;
-        } else if (rawUrl.startsWith('http')) {
-          avatar = rawUrl;
-        }
-      }
-
-      results.push({
-        channelId,
-        name: String(name).trim(),
-        subtitle,
-        avatar,
-      });
-    }
-    return;
-  }
-
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      collectChannelsFromTree(item, results, seen);
-      if (results.length >= 15) break;
-    }
-  } else {
-    for (const key of Object.keys(node)) {
-      collectChannelsFromTree(node[key], results, seen);
-      if (results.length >= 15) break;
-    }
-  }
+  return { name: cleanName || channelId, channelId };
 }
 
 export async function searchYouTubeChannels(
-  rawQuery: string
+  query: string
 ): Promise<ChannelSearchResult[]> {
-  const query = rawQuery.trim();
-  if (!query) return [];
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(
+    query
+  )}&sp=EgIQAg%253D%253D&hl=en`;
+  const res = await fetch(url, { headers: YOUTUBE_HEADERS });
+  if (!res.ok) {
+    throw new Error('Search request failed.');
+  }
 
-  if (
-    query.startsWith('@') ||
-    query.includes('youtube.com/') ||
-    query.includes('youtu.be/') ||
-    /^UC[a-zA-Z0-9_-]{22}$/.test(query)
-  ) {
-    try {
-      const resolved = await resolveChannelFromInput(query);
-      return [
-        {
-          channelId: resolved.channelId,
-          name: resolved.name,
-          subtitle: resolved.channelId,
-          avatar: null,
-        },
-      ];
-    } catch {
-      // Fall through to keyword search
+  const html = await res.text();
+  const initialData = extractJsonObject(
+    html,
+    /(?:var\s+ytInitialData|window["ytInitialData"])\s*=\s*\{/
+  );
+  if (!initialData) return [];
+
+  const sections: any[] =
+    initialData?.contents?.twoColumnSearchResultsRenderer?.primaryContents
+      ?.sectionListRenderer?.contents ?? [];
+
+  const results: ChannelSearchResult[] = [];
+  for (const section of sections) {
+    const items: any[] = section?.itemSectionRenderer?.contents ?? [];
+    for (const item of items) {
+      const cr = item?.channelRenderer;
+      if (!cr || typeof cr.channelId !== 'string') continue;
+
+      const name = extractText(cr.title).trim();
+      if (!name) continue;
+
+      const thumbs: any[] = cr.thumbnail?.thumbnails ?? [];
+      let avatar: string | undefined = thumbs[thumbs.length - 1]?.url;
+      if (avatar && avatar.startsWith('//')) {
+        avatar = `https:${avatar}`;
+      }
+
+      const handle = extractText(cr.subscriberCountText).trim();
+      const videoCount = extractText(cr.videoCountText).trim();
+      const subtitle = [handle, videoCount].filter(Boolean).join(' · ');
+
+      results.push({
+        channelId: cr.channelId,
+        name,
+        avatar,
+        subtitle: subtitle || undefined,
+      });
     }
   }
 
-  const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(
-    query
-  )}&sp=EgIQAg%253D%253D`;
-
-  const response = await fetch(searchUrl, { headers: YOUTUBE_HEADERS });
-  if (!response.ok) {
-    throw new Error('YouTube search failed. Please try again.');
-  }
-
-  const html = await response.text();
-  const initialData = extractYtInitialData(html);
-  if (!initialData) {
-    throw new Error('Could not parse YouTube search results.');
-  }
-
-  const results: ChannelSearchResult[] = [];
-  const seen = new Set<string>();
-  collectChannelsFromTree(initialData, results, seen);
   return results;
 }
